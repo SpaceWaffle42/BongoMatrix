@@ -166,7 +166,7 @@ def context_factory(config: dict):
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
-        "wifi_country", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice"}
+        "wifi_country", "wifi_adapter", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice"}
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
@@ -467,6 +467,9 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
     country = config.get("wifi_country")
     if country is not None and not (isinstance(country, str) and len(country) == 2 and country.isalpha() and country.isupper()):
         problems.append("wifi_country must be a two-letter country code such as GB")
+    adapter = config.get("wifi_adapter", "")
+    if not (isinstance(adapter, str) and re.fullmatch(r"[A-Za-z0-9_.-]{0,15}", adapter)):
+        problems.append("wifi_adapter must be a Wi-Fi device name such as wlan1 (or empty)")
     if not isinstance(config.get("power_notice", False), bool):
         problems.append("power_notice: true or false")
     problems += location_problems(config.get("location"))
@@ -487,6 +490,9 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
             if key == "hardware_mapping":
                 if not isinstance(value, str):
                     problems.append("panel.hardware_mapping: must be text")
+            elif key == "rgb_sequence":
+                if value not in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR"):
+                    problems.append("panel.rgb_sequence: one of RGB, RBG, GRB, GBR, BRG, BGR")
             elif key not in PANEL:
                 problems.append(f"panel: unknown setting {key!r}")
             elif not _number(value, *PANEL[key], whole=True):

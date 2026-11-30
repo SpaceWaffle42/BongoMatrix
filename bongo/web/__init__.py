@@ -33,13 +33,14 @@ from bongo import addons, events, media, places, private, standins
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
+from bongo.colourtest import ColourTest
 from bongo.player import Entry
 from bongo.schema import describe
 
 STATIC = Path(__file__).with_name("static")
 ATTRIBUTION = Path(__file__).resolve().parents[2] / "resources" / "media" / "attribution"
 ATTRIBUTION_FILES = ("openweather_logo.webp", "openweather.svg", "openweather.png")
-HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh")  # panel keys fixed until a restart
+HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence")  # panel keys fixed until a restart
 COOKIE = "bongo_device"
 YEAR = 365 * 86400
 
@@ -139,7 +140,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     running_panel = dict(cfg.load(config_path)["panel"])
 
     def restart_needed(config) -> bool:
-        return any(config["panel"].get(k) != running_panel.get(k) for k in HARDWARE)
+        same = {"rgb_sequence": "RGB"}   # (what a config that never set it runs with)
+        return any(config["panel"].get(k, same.get(k)) != running_panel.get(k, same.get(k)) for k in HARDWARE)
     from bongo.sandbox import background   # imported modules' background tasks, and the controls they may use
     background.attach(live, modules, lambda: cfg.load(config_path))
     last_show: dict[str, float] = {}   # address -> when it last asked for the PIN (browsers that aren't paired)
@@ -619,6 +621,13 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def current_country():
         return net.current_country()   # what Raspberry Pi Imager (or raspi-config) set, asked once
 
+    def adapters_of() -> list:
+        """The Wi-Fi adapters (kind, bands, in use) for the setup page and Settings; none if they can't be listed."""
+        try:
+            return network.adapters() if hasattr(network, "adapters") else []
+        except RuntimeError:
+            return []
+
     @app.get("/api/setup")
     def setup_status():
         if network is None:
@@ -626,6 +635,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         network.used()
         config = load()
         return jsonify(managed=True, **network.status.public(), networks=[vars(n) for n in network.nearby][:20],
+                       adapters=adapters_of(), adapter=getattr(network, "adapter", ""),
                        name=config.get("name") or "", default_name=netname.DEFAULT_NAME,
                        country=config.get("wifi_country") or current_country() or "GB", countries=list(net.COUNTRIES))
 
@@ -641,17 +651,27 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         country = str(body.get("country") or "").upper()
         if country and country not in net.COUNTRIES:
             abort(422, "Choose the Wi-Fi country from the list.")
+        adapter = body.get("adapter")   # only when the page's "Advanced: Wi-Fi adapter" was changed ("": automatic)
+        was = getattr(network, "adapter", "")
+        if adapter is not None:
+            adapter = str(adapter)
+            if not hasattr(network, "choose_adapter") or not network.choose_adapter(adapter):
+                abort(422, "That Wi-Fi adapter isn't on this Matrix.")
         network.used()
         if not network.join(ssid, password, bool(body.get("hidden")), country):
+            if adapter is not None:
+                network.adapter = was   # (refused: nothing changes)
             abort(409, "Setup isn't open, or it's already trying a network. Give it a minute.")
         name = str(body.get("name") or "").strip()[:40]
-        if name or country:   # "Name this Matrix" is the same as Settings > Display name
+        if name or country or adapter is not None:   # "Name this Matrix" is the same as Settings > Display name
             with save_lock:
                 config = load()
                 if name:
                     config["name"] = name
                 if country:
                     config["wifi_country"] = country
+                if adapter is not None:
+                    config["wifi_adapter"] = adapter
                 cfg.save(config, config_path)
         logging.getLogger("bongo.net").info("setup page: trying %s", ssid)
         return jsonify(network.status.public()), 202
@@ -678,7 +698,30 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         except RuntimeError:
             saved = []
         return jsonify(managed=True, **network.status.public(), networks=scan,
+                       adapters=adapters_of(), adapter=getattr(network, "adapter", ""),
                        saved=[n for s in saved for n in s["names"]], saved_networks=saved)
+
+    @app.post("/api/network/adapter")
+    def network_adapter():
+        """Settings > Wi-Fi > Join with: the adapter used for every network ("" = the one that hears it best)."""
+        if network is None or not hasattr(network, "choose_adapter"):
+            return jsonify(error="Wi-Fi isn't managed on this machine."), 409
+        device = str((request.get_json(silent=True) or {}).get("adapter") or "")
+        was = network.adapter
+        try:
+            if not network.choose_adapter(device):
+                abort(422, "That Wi-Fi adapter isn't on this Matrix.")
+        except RuntimeError:
+            abort(409, "The Matrix couldn't check its Wi-Fi adapters just now. Try again.")
+        try:
+            with save_lock:
+                config = load()
+                config["wifi_adapter"] = device
+                cfg.save(config, config_path)
+        except Exception:
+            network.adapter = was   # (not saved: not kept)
+            raise
+        return jsonify(adapter=device)
 
     @app.post("/api/network/forget")
     def network_forget():
@@ -1526,6 +1569,18 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         update.ask(who, data_dir)
         logging.getLogger("bongo.update").info("update requested by %s", who)
         return jsonify(ok=True), 202
+
+    # -- colour order (Settings > Device > Colour order): red, green and blue bars on the panel while the box is open --
+    colour_test = ColourTest()
+    live.overlay = netname.chain(colour_test.overlay, live.overlay)
+
+    @app.post("/api/panel/colour-test")
+    def colour_test_set():
+        if body().get("on"):
+            colour_test.start()
+        else:
+            colour_test.stop()
+        return jsonify(on=colour_test.on)
 
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
     @app.post("/api/restart")

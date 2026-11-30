@@ -102,6 +102,7 @@ def _start_dashboard(config, modules, live, config_path) -> None:
             except (OSError, ValueError):
                 return False
         network = net.Manager(netname.mac_suffix(), settled=settled)
+        network.adapter = config.get("wifi_adapter", "")   # Settings > Wi-Fi > Join with ("": the one that hears the network)
         net.captive_rule()   # phones joining the setup hotspot are sent to the setup page
         net.wifi_awake()     # power saving off: it drops the broadcasts phones find the Matrix by
         threading.Thread(target=network.run_forever, args=(threading.Event(),), daemon=True, name="wifi").start()

@@ -80,6 +80,7 @@ details li { margin:6px 0; }
         <label class="check"><input type="checkbox" id="hidden-net"> It's a hidden network</label>
       </div>
       <p id="chosen" class="muted">Choose a network above.</p>
+      <p id="radio-note" class="tip muted" hidden aria-live="polite"></p>
       <p id="saved-pw" class="muted" hidden aria-live="polite">Uses its saved password. <button class="link" id="other-pw" type="button">Type a different one</button></p>
       <div id="pw-wrap">
         <label for="password">Password</label>
@@ -92,6 +93,14 @@ details li { margin:6px 0; }
       <select class="input" id="country"></select>
       <label for="name">Name this Matrix <span class="muted">(optional, e.g. Kitchen)</span></label>
       <input class="input" id="name" maxlength="40" placeholder="Bongo Matrix">
+      <details id="adapter-box" hidden style="margin-top:14px">
+        <summary>Advanced: Wi-Fi adapter</summary>
+        <div style="padding:0 12px 12px">
+          <label for="adapter">Join with</label>
+          <select class="input" id="adapter"></select>
+          <p class="muted" id="adapter-help" style="margin:8px 0 0">Automatic uses whichever adapter can see the network, and prefers 5 GHz when both can. A choice that can't see the network is greyed out.</p>
+        </div>
+      </details>
       <button class="btn primary" id="join" type="submit" disabled>Join</button>
     </form>
   </section>
@@ -124,7 +133,7 @@ details li { margin:6px 0; }
 <script>
 const $ = (id) => document.getElementById(id);
 let chosen = null, manual = false, state = {}, polling = null;
-let localError = '', lastNets = '', nameTouched = false, countryTouched = false;
+let localError = '', lastNets = '', nameTouched = false, countryTouched = false, adapterTouched = false, adaptersSig = '';
 const COUNTRY_NAMES = { GB: 'United Kingdom', IE: 'Ireland', US: 'United States', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand',
   DE: 'Germany', FR: 'France', ES: 'Spain', IT: 'Italy', NL: 'Netherlands', BE: 'Belgium', PT: 'Portugal', SE: 'Sweden', NO: 'Norway',
   DK: 'Denmark', FI: 'Finland', PL: 'Poland', AT: 'Austria', CH: 'Switzerland', JP: 'Japan', IN: 'India', ZA: 'South Africa',
@@ -136,13 +145,18 @@ function bars(signal) {
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const KIND = { usb: 'USB adapter', onboard: 'Onboard' };
+const adapterName = (a) => KIND[a.kind] || 'Wi-Fi adapter';
+const bandsText = (b) => (b || []).map(String).join(' + ') + ' GHz';
+function bandTag(n) { return (n.bands || []).length ? `<span class="tag">${esc(bandsText(n.bands))}</span>` : ''; }
+
 function renderNets(nets, force) {
   const sig = JSON.stringify([nets, chosen && chosen.ssid, manual]);
   if (sig === lastNets && !force) return;   // unchanged: keep keyboard focus where it is
   lastNets = sig;
   const list = $('nets');
   list.innerHTML = nets.map((n, i) => `<li><button type="button" data-i="${i}" aria-pressed="${!manual && chosen && chosen.ssid === n.ssid}">
-    ${bars(n.signal)}<span class="ssid">${esc(n.ssid)}</span>${n.saved ? '<span class="tag">saved</span>' : ''}${n.secure ? '<span aria-label="needs a password">🔒</span>' : ''}</button></li>`).join('');
+    ${bars(n.signal)}<span class="ssid">${esc(n.ssid)}</span>${bandTag(n)}${n.saved ? '<span class="tag">saved</span>' : ''}${n.secure ? '<span aria-label="needs a password">🔒</span>' : ''}</button></li>`).join('');
   list.hidden = !nets.length; $('none').hidden = !!nets.length;
   list.querySelectorAll('button').forEach((b) => { b.onclick = () => choose(nets[Number(b.dataset.i)]); });
 }
@@ -164,6 +178,7 @@ function choose(net) {
   $('chosen').textContent = `Network: ${net.ssid}`;
   showPassword();
   renderNets(state.networks || [], true);
+  renderAdapters();
   update();
   if (!$('pw-wrap').hidden) $('password').focus(); else $('join').focus();
 }
@@ -192,11 +207,37 @@ $('show').onclick = () => {
   $('show').setAttribute('aria-pressed', String(on));
 };
 
+// "Advanced: Wi-Fi adapter": only on a Matrix with more than one Wi-Fi adapter. A choice that can't see the chosen network is greyed.
+function renderAdapters() {
+  const list = state.adapters || [], box = $('adapter-box'), sel = $('adapter');
+  box.hidden = list.length < 2;
+  const heard = chosen && !manual ? chosen.devices || [] : null;   // adapters that hear the chosen network (null: unknown)
+  const sig = JSON.stringify([list, state.adapter, heard]);
+  if (sig !== adaptersSig) {
+    adaptersSig = sig;
+    const keep = adapterTouched ? sel.value : state.adapter || '';
+    sel.innerHTML = `<option value="">Automatic (recommended)</option>` + list.map((a) => {
+      const off = heard && heard.length && !heard.includes(a.device);
+      return `<option value="${esc(a.device)}"${off ? ' disabled' : ''}>${esc(adapterName(a))} (${esc(a.device)}, ${esc(a.bands.length > 1 ? '2.4 + 5 GHz' : a.bands[0] + ' GHz only')})</option>`;
+    }).join('');
+    sel.value = [...sel.options].some((o) => o.value === keep && !o.disabled) ? keep : '';
+  }
+  const note = $('radio-note'), auto = !sel.value;
+  const used = heard && heard.length ? list.find((a) => a.device === (auto ? heard[0] : sel.value)) : null;
+  if (used && list.length > 1 && (!auto || used.kind === 'usb')) {
+    note.hidden = false;
+    note.innerHTML = `<b>Joins with the ${used.kind === 'usb' ? 'USB Wi-Fi adapter' : used.kind === 'onboard' ? 'onboard Wi-Fi' : 'Wi-Fi adapter ' + esc(used.device)}</b>` +
+      (chosen.bands && chosen.bands.join('') === '5' ? '<br>This network is 5 GHz, so the Matrix uses the adapter that can reach it.' : '');
+  } else note.hidden = true;
+}
+$('adapter').addEventListener('change', () => { adapterTouched = true; renderAdapters(); });
+
 function wanted() {
   const ssid = manual ? $('ssid').value : chosen && chosen.ssid;
   const secure = manual || (chosen && chosen.secure);
   return { ssid: ssid || '', password: secure && !useSaved() ? $('password').value : '', hidden: manual && $('hidden-net').checked,
-    country: countryTouched ? $('country').value : '' };   // only a country the person chose: never overwrite one set already
+    country: countryTouched ? $('country').value : '',   // only a country the person chose: never overwrite one set already
+    ...(adapterTouched && !$('adapter-box').hidden ? { adapter: $('adapter').value } : {}) };   // (and an adapter only if it was changed)
 }
 function problem({ ssid, password }) {
   if (!ssid) return 'Choose a network.';
@@ -243,6 +284,7 @@ function show(s) {
     sel.innerHTML = s.countries.map((c) => `<option value="${c}">${esc(COUNTRY_NAMES[c] || c)}</option>`).join('');
   }
   if (s.country && !countryTouched) sel.value = s.country;
+  renderAdapters();
   if (!joining && !done && chosen) { showPassword(); update(); }   // (a saved password just refused: ask for it now)
 }
 

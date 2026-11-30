@@ -308,7 +308,49 @@ function deviceCard() {
       + "Off by default: if it's switched off at the wall every night, you'd see it every morning. Logs notes it either way."),
     h('div', { class: 'row end' }, save),
     panelTimingBox(),
+    colourOrderBox(),
     restartBox());
+}
+
+/** Advanced: colour order. A panel whose red, green and blue come out swapped: while this is open the panel shows a red,
+ *  a green and a blue bar (asked for again every 30 s, and it goes by itself if the page closes). The order is read once
+ *  when the display starts, so a change waits for a restart. */
+function colourOrderBox() {
+  const p = S.config.panel || {};
+  const ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
+  const sel = h('select', { class: 'input', id: 'set-colour-order' },
+    ORDERS.map((v) => h('option', { value: v, selected: v === (p.rgb_sequence || 'RGB') ? '' : null }, v === 'RGB' ? 'RGB (normal)' : v)));
+  const note = h('p', { class: 'small flush warn', role: 'status', hidden: true });
+  const save = h('button', { type: 'button', class: 'btn primary' }, 'Save colour order');
+  const details = h('details', { class: 'item-more' });
+  let timer = null;
+  const ask = (on) => post('/api/panel/colour-test', { on }).catch(() => {});
+  const stop = () => { clearInterval(timer); timer = null; ask(false); };
+  details.addEventListener('toggle', () => {
+    if (details.open) { ask(true); timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000); } else if (timer) stop();
+  });
+  const hide = () => { if (timer) stop(); };
+  addEventListener('pagehide', hide);
+  onLeave(() => { removeEventListener('pagehide', hide); hide(); });
+  save.onclick = async () => {
+    const was = S.config.panel || {};
+    const changed = sel.value !== (was.rgb_sequence || 'RGB');
+    save.disabled = true;
+    const ok = await saveConfig({ panel: { ...was, rgb_sequence: sel.value } }, 'Colour order');
+    save.disabled = false;
+    if (ok && changed) {
+      note.textContent = 'Saved. It needs a restart to take effect: open Restart below and choose "Restart the display". The bars will then show in the new order.';
+      note.hidden = false;
+    }
+  };
+  details.append(
+    h('summary', null, 'Advanced: colour order'),
+    h('div', { class: 'stack-s' },
+      h('p', { class: 'muted tiny flush' }, 'While this is open the panel shows a red, a green and a blue bar, left to right. If they come out in other colours, pick another order, save and restart the display, then look again. Most panels are RGB.'),
+      h('label', { class: 'field-col', for: 'set-colour-order' }, 'Colour order', sel),
+      note,
+      h('div', { class: 'row end' }, save)));
+  return details;
 }
 
 /** Advanced: how the panel is driven. Both settings are read once when the display starts, so a change waits
@@ -583,6 +625,33 @@ function savedNetworks(saved, reload, wired) {
     status);
 }
 
+/** The Wi-Fi adapters (the Pi's own chip, a USB stick) and "Join with": which one joins networks. Automatic uses
+ * whichever can see the network, and prefers 5 GHz when both can. Only offered with more than one adapter. */
+function adapterBox(adapters, chosen) {
+  const KINDS = { usb: 'USB adapter', onboard: 'Onboard' };
+  const bandsOf = (a) => (a.bands.length > 1 ? '2.4 + 5 GHz' : `${a.bands[0]} GHz only`);
+  const list = h('div', { class: 'saved-nets', role: 'list', 'aria-label': 'Wi-Fi adapters' }, ...adapters.map((a) =>
+    h('div', { class: 'saved-net row between gap-s', role: 'listitem' },
+      h('span', { class: 'grow min0' }, h('span', { class: 'strong' }, KINDS[a.kind] || 'Wi-Fi adapter'), ` ${a.device}`,
+        h('br'), h('span', { class: 'muted tiny' }, bandsOf(a))),
+      h('span', { class: 'tag' }, a.in_use ? 'In use' : 'Spare'))));
+  if (adapters.length < 2) return h('div', { class: 'stack-s' }, h('span', { class: 'field-label' }, 'Wi-Fi adapter'), list);
+  const select = h('select', { class: 'input', id: 'wifi-adapter' },
+    h('option', { value: '' }, 'Automatic (recommended)'),
+    ...adapters.map((a) => h('option', { value: a.device }, `${KINDS[a.kind] || 'Wi-Fi adapter'} (${a.device})`)));
+  let current = [...select.options].some((o) => o.value === chosen) ? chosen : '';   // (an unplugged one: Automatic)
+  select.value = current;
+  const status = h('p', { class: 'small flush danger', role: 'alert', hidden: true });
+  select.onchange = async () => {
+    status.hidden = true;
+    try { await post('/api/network/adapter', { adapter: select.value }); current = select.value; toast(select.value ? `Joining with ${select.value} from now on` : 'Joining with whichever adapter can see the network', 'success'); }
+    catch (e) { status.hidden = false; status.textContent = e.message; select.value = current; }
+  };
+  return h('div', { class: 'stack-s' }, h('span', { class: 'field-label' }, 'Wi-Fi adapters'), list,
+    h('label', { class: 'field-label', for: 'wifi-adapter' }, 'Join with'), select,
+    h('p', { class: 'muted tiny flush' }, 'Automatic uses whichever adapter can see the network, and prefers 5 GHz when both can.'), status);
+}
+
 /** Wi-Fi: which network it's on, its saved networks (with Forget), and "Reopen setup" for a new router or
  * password (bongo/net.py). */
 function wifiCard() {
@@ -596,6 +665,8 @@ function wifiCard() {
     if (n.hotspot) rows.push(h('p', { class: 'small flush' }, 'Join ', h('span', { class: 'mono strong' }, n.hotspot.ssid), ' with password ', h('span', { class: 'mono strong' }, n.hotspot.password), ' to choose a network.'));
     const saved = n.saved_networks || (n.saved || []).map((name) => ({ ssid: name, names: [name], current: false }));   // (an older Matrix: names only)
     if (saved.length) rows.push(savedNetworks(saved, n.saved_networks ? load : null, n.wired));
+    const adapters = n.adapters || [];
+    if (adapters.length) rows.push(adapterBox(adapters, n.adapter || ''));
     if (!(n.bands || []).includes('5')) rows.push(h('p', { class: 'muted tiny flush' }, 'This Matrix only has 2.4 GHz Wi-Fi (a Pi Zero): a 5 GHz-only network won\'t show up. Use your router\'s 2.4 GHz band or a USB Wi-Fi adapter.'));
     const reopen = h('button', { type: 'button', class: 'btn' }, 'Reopen setup');
     reopen.onclick = async () => {
