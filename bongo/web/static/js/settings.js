@@ -332,12 +332,25 @@ function colourOrderBox() {
   const hide = () => { if (timer) stop(); };
   addEventListener('pagehide', hide);
   onLeave(() => { removeEventListener('pagehide', hide); hide(); });
+  // Preview colours: the bars again, now (after a restart the panel starts without them, and the box asks only every 30 s)
+  const preview = h('button', { type: 'button', class: 'btn' }, 'Preview colours');
+  const show = async () => {
+    preview.disabled = true;
+    try {
+      await post('/api/panel/colour-test', { on: true });
+      if (!timer) timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000);
+      toast('Showing red, green and blue bars on the panel.', 'success', 3000);
+    } catch (error) { fail(error); }
+    preview.disabled = false;
+  };
+  preview.onclick = show;
   save.onclick = async () => {
     const was = S.config.panel || {};
     const changed = sel.value !== (was.rgb_sequence || 'RGB');
     save.disabled = true;
     const ok = await saveConfig({ panel: { ...was, rgb_sequence: sel.value } }, 'Colour order');
     save.disabled = false;
+    if (ok) ask(true);   // the bars again, as the panel is now
     if (ok && changed) {
       note.textContent = 'Saved. It needs a restart to take effect: open Restart below and choose "Restart the display". The bars will then show in the new order.';
       note.hidden = false;
@@ -349,7 +362,7 @@ function colourOrderBox() {
       h('p', { class: 'muted tiny flush' }, 'While this is open the panel shows a red, a green and a blue bar, left to right. If they come out in other colours, pick another order, save and restart the display, then look again. Most panels are RGB.'),
       h('label', { class: 'field-col', for: 'set-colour-order' }, 'Colour order', sel),
       note,
-      h('div', { class: 'row end' }, save)));
+      h('div', { class: 'row end gap-s wrap' }, preview, save)));
   return details;
 }
 
