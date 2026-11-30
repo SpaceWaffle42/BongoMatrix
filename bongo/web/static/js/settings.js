@@ -652,12 +652,36 @@ function adapterBox(adapters, chosen) {
     h('p', { class: 'muted tiny flush' }, 'Automatic uses whichever adapter can see the network, and prefers 5 GHz when both can.'), status);
 }
 
+/** Allow offline: for a Matrix going where there's no internet. Setup still opens for 5 minutes each time it starts, then
+ *  closes for good, so the connect screen stops coming back. Only a Matrix that has joined Wi-Fi once can use it; a phone or PC
+ *  that joins the setup Wi-Fi while it's open switches it off. "Keep trying to reconnect" is for internet that drops out. */
+function offlineBox(n) {
+  const allowed = n.offline_allowed === true;
+  const retry = h('input', { type: 'checkbox', id: 'set-offline-retry', checked: n.offline_retry !== false });
+  const note = h('p', { class: 'small flush danger', role: 'alert', hidden: true });
+  const send = async (body, undo) => {
+    note.hidden = true;
+    try { await post('/api/network/offline', body); } catch (e) { note.hidden = false; note.textContent = e.message; undo(); }
+  };
+  const sw = toggle(allowed && n.offline_mode === true, 'Allow offline', (on) => send({ mode: on }, () => sw.setAttribute('aria-pressed', String(!on))));
+  sw.disabled = !allowed;
+  sw.setAttribute('aria-describedby', 'set-offline-hint');
+  retry.onchange = () => send({ retry: retry.checked }, () => { retry.checked = !retry.checked; });
+  return h('div', { class: 'stack-s' }, sw,
+    h('p', { class: 'muted tiny flush', id: 'set-offline-hint' }, allowed
+      ? 'For a Matrix going somewhere with no internet. Each time it starts, setup opens for 5 minutes and then closes, and the Connect Wi-Fi screen stops coming back. Restarting always opens the 5 minutes again. A phone or PC that joins the setup Wi-Fi in that time switches this off.'
+      : 'Connect to Wi-Fi once first. A brand new Matrix keeps its setup open until it has joined a network, so it can never lock you out.'),
+    h('label', { class: 'row gap-s', for: 'set-offline-retry' }, retry, h('span', null, 'Keep trying to reconnect')),
+    h('p', { class: 'muted tiny flush' }, 'For internet that drops out. Untick it and the Matrix makes no Wi-Fi attempts after the first 5 minutes.'),
+    note);
+}
+
 /** Wi-Fi: which network it's on, its saved networks (with Forget), and "Reopen setup" for a new router or
  * password (bongo/net.py). */
 function wifiCard() {
   const body = h('div', { class: 'stack gap-s' }, h('p', { class: 'muted small flush' }, 'Loading…'));
   const card = h('section', { class: 'card stack', 'aria-label': 'Wi-Fi' }, h('h2', { class: 'h2' }, 'Wi-Fi'), body);
-  const STATES = { connected: 'Connected', connecting: 'Looking for a saved network', setup: 'Setup is open', starting: 'Starting' };
+  const STATES = { connected: 'Connected', connecting: 'Looking for a saved network', setup: 'Setup is open', starting: 'Starting', offline: 'Offline mode' };
   const show = (n) => {
     if (!n.managed) { card.hidden = true; return; }   // not a Pi running NetworkManager (a laptop, the demo)
     const what = n.wired ? 'On a cable' : n.ssid ? `On ${n.ssid}` : STATES[n.state] || n.state;
@@ -667,6 +691,7 @@ function wifiCard() {
     if (saved.length) rows.push(savedNetworks(saved, n.saved_networks ? load : null, n.wired));
     const adapters = n.adapters || [];
     if (adapters.length) rows.push(adapterBox(adapters, n.adapter || ''));
+    rows.push(offlineBox(n));
     if (!(n.bands || []).includes('5')) rows.push(h('p', { class: 'muted tiny flush' }, 'This Matrix only has 2.4 GHz Wi-Fi (a Pi Zero): a 5 GHz-only network won\'t show up. Use your router\'s 2.4 GHz band or a USB Wi-Fi adapter.'));
     const reopen = h('button', { type: 'button', class: 'btn' }, 'Reopen setup');
     reopen.onclick = async () => {

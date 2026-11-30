@@ -607,6 +607,15 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         return jsonify(font_table((fonts or Fonts())(name)))
 
     # -- Wi-Fi (bongo/net.py; only on a Pi where NetworkManager runs) ------------------------------
+    def remember(**changes) -> None:
+        with save_lock:
+            config = load()
+            config.update(changes)
+            cfg.save(config, config_path)
+    if network is not None and hasattr(network, "on_wifi"):   # offline mode: kept in the config
+        network.on_wifi = lambda: remember(wifi_once=True)             # it has joined Wi-Fi: offline mode may be chosen
+        network.on_offline_off = lambda: remember(offline_mode=False)  # someone came to setup: it's off
+
     def setup_client() -> bool:
         """A phone on the setup hotspot while setup is open: it may use the setup page unpaired
         (it can't pair: nobody may be near the panel, and the PIN would sit under the setup screens)."""
@@ -699,7 +708,28 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             saved = []
         return jsonify(managed=True, **network.status.public(), networks=scan,
                        adapters=adapters_of(), adapter=getattr(network, "adapter", ""),
+                       offline_mode=getattr(network, "offline_mode", False), offline_retry=getattr(network, "offline_retry", True),
+                       offline_allowed=getattr(network, "wifi_once", False),
                        saved=[n for s in saved for n in s["names"]], saved_networks=saved)
+
+    @app.post("/api/network/offline")
+    def network_offline():
+        """Settings > Wi-Fi > Allow offline, and Keep trying to reconnect."""
+        if network is None or not hasattr(network, "set_offline"):
+            return jsonify(error="Wi-Fi isn't managed on this machine."), 409
+        data = body()
+        mode, retry = data.get("mode"), data.get("retry")
+        if not all(v is None or isinstance(v, bool) for v in (mode, retry)) or (mode is None and retry is None):
+            abort(422, "mode and retry are true or false.")
+        was = (network.offline_mode, network.offline_retry)
+        if not network.set_offline(mode, retry):
+            abort(409, "Connect to Wi-Fi once first.")
+        try:
+            remember(**({"offline_mode": mode} if mode is not None else {}), **({"offline_retry": retry} if retry is not None else {}))
+        except Exception:
+            network.set_offline(*was)   # (not saved: not kept)
+            raise
+        return jsonify(offline_mode=network.offline_mode, offline_retry=network.offline_retry)
 
     @app.post("/api/network/adapter")
     def network_adapter():

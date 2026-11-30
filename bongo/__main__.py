@@ -103,6 +103,8 @@ def _start_dashboard(config, modules, live, config_path) -> None:
                 return False
         network = net.Manager(netname.mac_suffix(), settled=settled)
         network.adapter = config.get("wifi_adapter", "")   # Settings > Wi-Fi > Join with ("": the one that hears the network)
+        network.wifi_once = config.get("wifi_once") is True   # offline mode (Settings > Wi-Fi): only once it has joined Wi-Fi
+        network.offline_mode, network.offline_retry = config.get("offline_mode") is True, config.get("offline_retry") is not False
         net.captive_rule()   # phones joining the setup hotspot are sent to the setup page
         net.wifi_awake()     # power saving off: it drops the broadcasts phones find the Matrix by
         threading.Thread(target=network.run_forever, args=(threading.Event(),), daemon=True, name="wifi").start()

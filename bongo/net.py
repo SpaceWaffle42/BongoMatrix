@@ -21,6 +21,7 @@ with a fake NetworkManager and a fake clock.
 """
 from __future__ import annotations
 
+import glob
 import logging
 import os
 import re
@@ -50,6 +51,10 @@ AWAKE = "/etc/NetworkManager/conf.d/bongo-wifi-awake.conf"   # Wi-Fi power savin
 JOIN_WAIT = 50          # s NetworkManager may take to join a network from the setup page
 JOIN_LIMIT = 3 * 60     # a join still going after this long is given up (setup reopens)
 SEEN_WAIT = 15          # s to wait for a network to show in the list once the hotspot has gone (the radio turns round)
+OFFLINE_WINDOW = 5 * 60  # offline mode: setup stays open this long after the Matrix starts, then closes for good
+OFFLINE_OPEN_AFTER = 30  # ...opening once it has had this long to find a saved network
+NOTICE = 6               # s a one-off message (setup closed, offline mode off) stays on the panel
+LEASES = "/var/lib/NetworkManager/dnsmasq-*.leases"   # who has joined the setup hotspot (its DHCP leases)
 ADAPTERS_AGE = 10       # s the list of Wi-Fi adapters is kept before it's asked for again (the setup page asks every 3 s)
 # The setup hotspot is plain WPA2 with AES and no protected management frames: NetworkManager's own defaults
 # (it offers WPA3 and PMF where it thinks it can) make many phones answer "incorrect password".
@@ -120,11 +125,16 @@ class Status:
     joining: str | None = None         # the network it's trying while state is "joining"
     retype: str | None = None          # a saved network whose saved password was refused: the setup page asks for it
     scanning: bool = False             # setup's hotspot is briefly off while it looks around
+    offline: bool = False              # offline mode is on (Settings > Wi-Fi)
+    offline_left: int = 0              # s until the setup hotspot closes for good, while it is open in offline mode
+    notice: tuple = ()                 # a one-off message for the panel (lines), shown until ``notice_until``
+    notice_until: float = 0.0
 
     def public(self) -> dict:
         return {"state": self.state, "ssid": self.ssid, "wired": self.wired, "since": self.since,
                 "hotspot": self.hotspot, "note": self.note, "bands": list(self.bands),
-                "error": self.error, "joining": self.joining, "scanning": self.scanning, "retype": self.retype}
+                "error": self.error, "joining": self.joining, "scanning": self.scanning, "retype": self.retype,
+                "offline": self.offline, "offline_left": self.offline_left}
 
 
 def band_of(freq: str) -> str:
@@ -279,6 +289,16 @@ class Manager:
         self.nearby: list[Network] = []   # the last scan before or during setup (the setup page's list)
         self._join_id = 0                  # which try is current: a stale one never touches the state
         self._setup_pw: str | None = None  # one password for a whole setup session
+        # offline mode (Settings > Wi-Fi): for a Matrix going where there's no internet. Setup opens for ``OFFLINE_WINDOW``
+        # after it starts, then closes and stays closed, so no connect screen keeps coming back.
+        self.offline_mode, self.offline_retry = False, True
+        self.wifi_once = False             # it has been on a Wi-Fi network (a cable doesn't count): offline mode is allowed
+        self.window_until = clock() + OFFLINE_WINDOW   # (a restart always opens a new one; so does Reopen setup)
+        self.on_wifi = None                # called once when it first joins a Wi-Fi network
+        self.on_offline_off = None         # called when someone using setup switches offline mode off
+        self.leases = LEASES
+        self._opened_wall = 0.0            # (wall clock) when the hotspot last opened: older leases are from before
+        self._radio_off = False            # we switched the Wi-Fi radio off (offline mode without reconnecting)
 
     # -- what NetworkManager knows -------------------------------------------------------------
     def devices(self) -> list[tuple[str, str, str]]:
@@ -480,6 +500,8 @@ class Manager:
             self._enter("setup", why)
             self.status.bands = self.bands()
             self.last_check = self.last_used = self.clock()
+            self._opened_wall = time.time()
+            self.status.offline_left = max(0, int(self.window_until - self.clock())) if self.offline_active() else 0
             log.info("setup opened (%s): join %s", why, ssid)
 
     def _hotspot(self, ssid: str, pw: str) -> None:
@@ -517,12 +539,81 @@ class Manager:
     def used(self) -> None:
         """The setup page was used: keep setup open (``SETUP_IDLE`` counts from now)."""
         self.last_used = self.clock()
+        if self.status.state == "setup":
+            self._someone_came()
+
+    # -- offline mode ---------------------------------------------------------------------------------
+    def offline_active(self) -> bool:
+        """On, and allowed: only a Matrix that has joined Wi-Fi once can go offline (a new one must never lock itself out)."""
+        return self.offline_mode and self.wifi_once
+
+    def window_open(self) -> bool:
+        return self.clock() < self.window_until
+
+    def set_offline(self, mode: bool | None = None, retry: bool | None = None) -> bool:
+        """Settings > Wi-Fi: False if offline mode was asked for before it has ever joined Wi-Fi."""
+        with self._lock:
+            if mode and not self.wifi_once:
+                return False
+            if mode is not None:
+                self.offline_mode = bool(mode)
+            if retry is not None:
+                self.offline_retry = bool(retry)
+            self.status.offline = self.offline_active()
+            back = self._radio_off and (not self.offline_active() or self.offline_retry)
+        if back:   # (it was switched off for "no Wi-Fi attempts": back on for the other choices)
+            self._radio("on")
+        return True
+
+    def _radio(self, state: str) -> None:
+        try:
+            self.run("radio", "wifi", state, timeout=10)
+            self._radio_off = state == "off"
+        except RuntimeError as error:
+            log.info("couldn't switch Wi-Fi %s: %s", state, error)
+
+    def hotspot_clients(self) -> bool:
+        """Whether a phone or PC has joined the setup hotspot since it opened (it was given an address)."""
+        try:
+            return any(os.path.getsize(f) > 0 and os.path.getmtime(f) >= self._opened_wall for f in glob.glob(self.leases))
+        except OSError:
+            return False
+
+    def _someone_came(self) -> None:
+        """A phone or PC came to the setup hotspot while offline mode was on: they mean to connect the Matrix, so
+        offline mode goes off (and stays off) and the panel says so."""
+        with self._lock:
+            if not self.offline_active():
+                return
+            self.offline_mode = self.status.offline = False
+            self.status.offline_left = 0
+            self.status.notice = ("OFFLINE OFF", "Someone joined", "setup")
+            self.status.notice_until = self.clock() + NOTICE
+            log.info("someone joined setup: offline mode is off")
+        if self.on_offline_off:
+            try:
+                self.on_offline_off()
+            except Exception as error:   # (saving it is best effort: it's off in memory either way)
+                log.warning("couldn't save offline mode off: %s", error)
+
+    def _silence(self) -> None:
+        """The setup window is over in offline mode: close setup, say so once, and stay quiet."""
+        self.close_setup("offline mode: the setup window is over")
+        self._enter("offline", "offline mode")
+        self.status.offline, self.status.offline_left = True, 0
+        self.status.notice = ("SETUP CLOSED", "Offline mode", "Reboot: reopen")
+        self.status.notice_until = self.clock() + NOTICE
+        if not self.offline_retry:   # no Wi-Fi attempts at all: NetworkManager's own reconnecting too
+            self._radio("off")
 
     def reopen(self) -> bool:
         """Settings > Wi-Fi > Reopen setup: leave the network and open setup now (not mid-join)."""
         with self._lock:
             if self.status.state in ("setup", "joining"):
                 return self.status.state == "setup"
+            if self.offline_active():
+                self.window_until = self.clock() + OFFLINE_WINDOW   # setup asked for by hand: it keeps its 5 minutes
+            self._radio("on")   # (offline mode without reconnecting leaves it off)
             self.open_setup("asked for in Settings")
             return True
 
@@ -753,7 +844,15 @@ class Manager:
                     self._failed(st.joining or "the network", f"Couldn't join {st.joining}: the network didn't answer in time.")
                 return self.status.state
             if st.state == "setup":
-                if now - self.last_used >= SETUP_IDLE:
+                if self.offline_active():
+                    if self.hotspot_clients():
+                        self._someone_came()
+                    elif not self.window_open():
+                        self._silence()
+                        return self.status.state
+                    else:
+                        st.offline_left = max(0, int(self.window_until - now))
+                if now - self.last_used >= SETUP_IDLE and not (self.offline_active() and self.window_open()):
                     self.close_setup("nobody used setup for 15 minutes")
                 elif now - self.last_check >= RECHECK:
                     self.last_check = now
@@ -770,11 +869,32 @@ class Manager:
             if online and ssid is not None and ssid == st.retype:
                 st.retype = None                           # on it after all (the router's password put back, say)
             if online:
+                if ssid and not self.wifi_once:
+                    self.wifi_once = True
+                    if self.on_wifi:
+                        try:
+                            self.on_wifi()
+                        except Exception as error:   # (not saved: not kept, so the next tick tries again)
+                            self.wifi_once = False
+                            log.warning("couldn't save that it has joined Wi-Fi: %s", error)
                 self._enter("connected", "on a cable" if wired else f"on {ssid}")
+                st.offline = self.offline_active()
                 return st.state
-            if st.state in ("starting", "connected"):
+            offline = self.offline_active()
+            st.offline = offline
+            if offline and not self.window_open():   # silenced: no setup, no connect screen
+                if st.state != "offline":
+                    self._enter("offline", "offline mode")
+                if not self.offline_retry and not self._radio_off:
+                    self._radio("off")   # (it was online when the window ended: no attempts either)
+                if self.offline_retry and now - self.last_nudge >= NUDGE and self.saved():
+                    self.nudge()   # (internet that drops out comes back by itself)
+                return st.state
+            if st.state in ("starting", "connected", "offline"):
                 self._enter("connecting", "looking for a saved network")
             wait = SETUP_AFTER if self.settled() else SETUP_AFTER_NEW
+            if offline:
+                wait = min(wait, OFFLINE_OPEN_AFTER)
             if not self.saved() or now - st.since >= wait:
                 self.open_setup("no saved network yet" if not self.saved() else
                                 "no saved network for 5 minutes" if wait == SETUP_AFTER else "its saved network isn't here")
