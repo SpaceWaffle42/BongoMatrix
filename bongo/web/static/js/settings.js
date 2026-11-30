@@ -308,7 +308,49 @@ function deviceCard() {
       + "Off by default: if it's switched off at the wall every night, you'd see it every morning. Logs notes it either way."),
     h('div', { class: 'row end' }, save),
     panelTimingBox(),
+    colourOrderBox(),
     restartBox());
+}
+
+/** Advanced: colour order. A panel whose red, green and blue come out swapped: while this is open the panel shows a red,
+ *  a green and a blue bar (asked for again every 30 s, and it goes by itself if the page closes). The order is read once
+ *  when the display starts, so a change waits for a restart. */
+function colourOrderBox() {
+  const p = S.config.panel || {};
+  const ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
+  const sel = h('select', { class: 'input', id: 'set-colour-order' },
+    ORDERS.map((v) => h('option', { value: v, selected: v === (p.rgb_sequence || 'RGB') ? '' : null }, v === 'RGB' ? 'RGB (normal)' : v)));
+  const note = h('p', { class: 'small flush warn', role: 'status', hidden: true });
+  const save = h('button', { type: 'button', class: 'btn primary' }, 'Save colour order');
+  const details = h('details', { class: 'item-more' });
+  let timer = null;
+  const ask = (on) => post('/api/panel/colour-test', { on }).catch(() => {});
+  const stop = () => { clearInterval(timer); timer = null; ask(false); };
+  details.addEventListener('toggle', () => {
+    if (details.open) { ask(true); timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000); } else if (timer) stop();
+  });
+  const hide = () => { if (timer) stop(); };
+  addEventListener('pagehide', hide);
+  onLeave(() => { removeEventListener('pagehide', hide); hide(); });
+  save.onclick = async () => {
+    const was = S.config.panel || {};
+    const changed = sel.value !== (was.rgb_sequence || 'RGB');
+    save.disabled = true;
+    const ok = await saveConfig({ panel: { ...was, rgb_sequence: sel.value } }, 'Colour order');
+    save.disabled = false;
+    if (ok && changed) {
+      note.textContent = 'Saved. It needs a restart to take effect: open Restart below and choose "Restart the display". The bars will then show in the new order.';
+      note.hidden = false;
+    }
+  };
+  details.append(
+    h('summary', null, 'Advanced: colour order'),
+    h('div', { class: 'stack-s' },
+      h('p', { class: 'muted tiny flush' }, 'While this is open the panel shows a red, a green and a blue bar, left to right. If they come out in other colours, pick another order, save and restart the display, then look again. Most panels are RGB.'),
+      h('label', { class: 'field-col', for: 'set-colour-order' }, 'Colour order', sel),
+      note,
+      h('div', { class: 'row end' }, save)));
+  return details;
 }
 
 /** Advanced: how the panel is driven. Both settings are read once when the display starts, so a change waits
@@ -583,12 +625,63 @@ function savedNetworks(saved, reload, wired) {
     status);
 }
 
+/** The Wi-Fi adapters (the Pi's own chip, a USB stick) and "Join with": which one joins networks. Automatic uses
+ * whichever can see the network, and prefers 5 GHz when both can. Only offered with more than one adapter. */
+function adapterBox(adapters, chosen) {
+  const KINDS = { usb: 'USB adapter', onboard: 'Onboard' };
+  const bandsOf = (a) => (a.bands.length > 1 ? '2.4 + 5 GHz' : `${a.bands[0]} GHz only`);
+  const list = h('div', { class: 'saved-nets', role: 'list', 'aria-label': 'Wi-Fi adapters' }, ...adapters.map((a) =>
+    h('div', { class: 'saved-net row between gap-s', role: 'listitem' },
+      h('span', { class: 'grow min0' }, h('span', { class: 'strong' }, KINDS[a.kind] || 'Wi-Fi adapter'), ` ${a.device}`,
+        h('br'), h('span', { class: 'muted tiny' }, bandsOf(a))),
+      h('span', { class: 'tag' }, a.in_use ? 'In use' : 'Spare'))));
+  if (adapters.length < 2) return h('div', { class: 'stack-s' }, h('span', { class: 'field-label' }, 'Wi-Fi adapter'), list);
+  const select = h('select', { class: 'input', id: 'wifi-adapter' },
+    h('option', { value: '' }, 'Automatic (recommended)'),
+    ...adapters.map((a) => h('option', { value: a.device }, `${KINDS[a.kind] || 'Wi-Fi adapter'} (${a.device})`)));
+  let current = [...select.options].some((o) => o.value === chosen) ? chosen : '';   // (an unplugged one: Automatic)
+  select.value = current;
+  const status = h('p', { class: 'small flush danger', role: 'alert', hidden: true });
+  select.onchange = async () => {
+    status.hidden = true;
+    try { await post('/api/network/adapter', { adapter: select.value }); current = select.value; toast(select.value ? `Joining with ${select.value} from now on` : 'Joining with whichever adapter can see the network', 'success'); }
+    catch (e) { status.hidden = false; status.textContent = e.message; select.value = current; }
+  };
+  return h('div', { class: 'stack-s' }, h('span', { class: 'field-label' }, 'Wi-Fi adapters'), list,
+    h('label', { class: 'field-label', for: 'wifi-adapter' }, 'Join with'), select,
+    h('p', { class: 'muted tiny flush' }, 'Automatic uses whichever adapter can see the network, and prefers 5 GHz when both can.'), status);
+}
+
+/** Allow offline: for a Matrix going where there's no internet. Setup still opens for 5 minutes each time it starts, then
+ *  closes for good, so the connect screen stops coming back. Only a Matrix that has joined Wi-Fi once can use it; a phone or PC
+ *  that joins the setup Wi-Fi while it's open switches it off. "Keep trying to reconnect" is for internet that drops out. */
+function offlineBox(n) {
+  const allowed = n.offline_allowed === true;
+  const retry = h('input', { type: 'checkbox', id: 'set-offline-retry', checked: n.offline_retry !== false });
+  const note = h('p', { class: 'small flush danger', role: 'alert', hidden: true });
+  const send = async (body, undo) => {
+    note.hidden = true;
+    try { await post('/api/network/offline', body); } catch (e) { note.hidden = false; note.textContent = e.message; undo(); }
+  };
+  const sw = toggle(allowed && n.offline_mode === true, 'Allow offline', (on) => send({ mode: on }, () => sw.setAttribute('aria-pressed', String(!on))));
+  sw.disabled = !allowed;
+  sw.setAttribute('aria-describedby', 'set-offline-hint');
+  retry.onchange = () => send({ retry: retry.checked }, () => { retry.checked = !retry.checked; });
+  return h('div', { class: 'stack-s' }, sw,
+    h('p', { class: 'muted tiny flush', id: 'set-offline-hint' }, allowed
+      ? 'For a Matrix going somewhere with no internet. Each time it starts, setup opens for 5 minutes and then closes, and the Connect Wi-Fi screen stops coming back. Restarting always opens the 5 minutes again. A phone or PC that joins the setup Wi-Fi in that time switches this off.'
+      : 'Connect to Wi-Fi once first. A brand new Matrix keeps its setup open until it has joined a network, so it can never lock you out.'),
+    h('label', { class: 'row gap-s', for: 'set-offline-retry' }, retry, h('span', null, 'Keep trying to reconnect')),
+    h('p', { class: 'muted tiny flush' }, 'For internet that drops out. Untick it and the Matrix makes no Wi-Fi attempts after the first 5 minutes.'),
+    note);
+}
+
 /** Wi-Fi: which network it's on, its saved networks (with Forget), and "Reopen setup" for a new router or
  * password (bongo/net.py). */
 function wifiCard() {
   const body = h('div', { class: 'stack gap-s' }, h('p', { class: 'muted small flush' }, 'Loading…'));
   const card = h('section', { class: 'card stack', 'aria-label': 'Wi-Fi' }, h('h2', { class: 'h2' }, 'Wi-Fi'), body);
-  const STATES = { connected: 'Connected', connecting: 'Looking for a saved network', setup: 'Setup is open', starting: 'Starting' };
+  const STATES = { connected: 'Connected', connecting: 'Looking for a saved network', setup: 'Setup is open', starting: 'Starting', offline: 'Offline mode' };
   const show = (n) => {
     if (!n.managed) { card.hidden = true; return; }   // not a Pi running NetworkManager (a laptop, the demo)
     const what = n.wired ? 'On a cable' : n.ssid ? `On ${n.ssid}` : STATES[n.state] || n.state;
@@ -596,6 +689,9 @@ function wifiCard() {
     if (n.hotspot) rows.push(h('p', { class: 'small flush' }, 'Join ', h('span', { class: 'mono strong' }, n.hotspot.ssid), ' with password ', h('span', { class: 'mono strong' }, n.hotspot.password), ' to choose a network.'));
     const saved = n.saved_networks || (n.saved || []).map((name) => ({ ssid: name, names: [name], current: false }));   // (an older Matrix: names only)
     if (saved.length) rows.push(savedNetworks(saved, n.saved_networks ? load : null, n.wired));
+    const adapters = n.adapters || [];
+    if (adapters.length) rows.push(adapterBox(adapters, n.adapter || ''));
+    rows.push(offlineBox(n));
     if (!(n.bands || []).includes('5')) rows.push(h('p', { class: 'muted tiny flush' }, 'This Matrix only has 2.4 GHz Wi-Fi (a Pi Zero): a 5 GHz-only network won\'t show up. Use your router\'s 2.4 GHz band or a USB Wi-Fi adapter.'));
     const reopen = h('button', { type: 'button', class: 'btn' }, 'Reopen setup');
     reopen.onclick = async () => {
@@ -849,6 +945,32 @@ function bringToTop(card) {
   onLeave(stop);
 }
 
+/** Update automatically when it starts (on unless switched off): the new version is downloaded while the Matrix keeps
+ *  playing, then goes in shortly after a start, or in the sleep hours. If it won't start, the old one comes back. */
+function autoBox(info, refresh) {
+  const on = info.auto !== false;
+  const sw = toggle(on, 'Update automatically when it starts', async (next) => {
+    const ok = await saveConfig({ auto_update: next }, 'Automatic updates');
+    if (ok) refresh(true); else sw.setAttribute('aria-pressed', String(!next));
+  });
+  sw.dataset.key = 'auto';
+  sw.setAttribute('aria-describedby', 'auto-update-hint');
+  const to = info.staged ? (info.staged.to ? `v${info.staged.to}` : 'The new version') : null;
+  const line = !on ? null
+    : info.offline ? 'Offline mode: automatic update skipped.'
+    : info.staged ? `Downloaded ${to}. It installs ${info.sleeps ? 'tonight in your sleep hours, or' : ''} at the next restart.`
+    : null;
+  const step = (head, text) => h('li', null, h('span', { class: 'strong' }, head), ` ${text}`);
+  return h('div', { class: 'stack-s' }, sw,
+    h('p', { class: 'muted tiny flush', id: 'auto-update-hint' }, 'On by default. Uses the update source and branch below, and does nothing while the Matrix is in offline mode.'),
+    line ? h('p', { class: 'small flush muted', 'aria-live': 'polite' }, line) : null,
+    h('ol', { class: 'muted tiny flush', style: 'padding-left:1.2em' },
+      step('Download, while it keeps running.', 'The new version is fetched into the Matrix\'s own files. Nothing that is running changes.'),
+      step('Check it.', 'It must be complete before anything changes. A bad or partial download is thrown away.'),
+      step('Install.', 'A few minutes after a start, or in your sleep hours, the new files go in and the Matrix restarts. If the power is cut meanwhile, it finishes or goes back on the next start.'),
+      step('Roll back if needed.', 'If the new version doesn\'t start, the Matrix goes back to the old one by itself, and a version that failed is not tried again by itself.')));
+}
+
 function updateCard() {
   const card = h('section', { class: 'card stack', 'aria-label': 'Software' }, h('h2', { class: 'h2' }, 'Software'),
     h('p', { class: 'muted small flush' }, 'Loading…'));
@@ -947,6 +1069,7 @@ function updateCard() {
           shortDate(v?.date) ? ` · ${shortDate(v.date)}` : '',   // (the commit's own day, as the hub shows it)
           typeof v?.short === 'string' && v.short ? h('span', { class: 'muted tiny' }, ` (${v.short})`) : null)),
       stLine,
+      autoBox(info, refresh),
       h('div', { class: 'row gap-s wrap' }, check, pull), result,
       sourceBox()].filter(Boolean));  // no status line until the first update
     if (focusNext) { focusNext = false; check.focus({ preventScroll: true }); }   // (not left on nothing when the question goes)

@@ -26,7 +26,8 @@ MODULE = Module(
     name="Pet",
     description="Your pet at home: eating, napping, playing, zoomies and more, in its own home or one of eight "
                 "other places (a garden, a beach, the Moon...), or in a bigger room it walks about in while "
-                "the view follows it (a living room, a big garden, a playroom, an oasis). Life strings them "
+                "the view follows it (a living room, a big garden, a playroom, an oasis). Its own home's bed, bowl, toy, "
+                "post, hideout, wallpaper and floor are picked on its Decor card. Life strings them "
                 "through the day; the Wander overlay walks it across other screens.",
     styles={"life": Life, **{mode: mode_style(mode) for mode in MODES}},
     overlays={"wander": Wander},

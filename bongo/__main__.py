@@ -102,6 +102,9 @@ def _start_dashboard(config, modules, live, config_path) -> None:
             except (OSError, ValueError):
                 return False
         network = net.Manager(netname.mac_suffix(), settled=settled)
+        network.adapter = config.get("wifi_adapter", "")   # Settings > Wi-Fi > Join with ("": the one that hears the network)
+        network.wifi_once = config.get("wifi_once") is True   # offline mode (Settings > Wi-Fi): only once it has joined Wi-Fi
+        network.offline_mode, network.offline_retry = config.get("offline_mode") is True, config.get("offline_retry") is not False
         net.captive_rule()   # phones joining the setup hotspot are sent to the setup page
         net.wifi_awake()     # power saving off: it drops the broadcasts phones find the Matrix by
         threading.Thread(target=network.run_forever, args=(threading.Event(),), daemon=True, name="wifi").start()
@@ -109,7 +112,9 @@ def _start_dashboard(config, modules, live, config_path) -> None:
     fonts = Context().fonts
     address = netname.AddressScreen(fonts)   # the frame it gets is already the safe area
     setup = setup_screen.SetupScreen(fonts, lambda: network.status if network else None)
-    live.overlay = netname.chain(pairing.overlay(fonts), setup.overlay, address.overlay)   # PIN, then setup, then address
+    from bongo import update_screen
+    updating = update_screen.UpdateScreen(fonts, config_path.parent)
+    live.overlay = netname.chain(updating.overlay, pairing.overlay(fonts), setup.overlay, address.overlay)   # an update going in, PIN, setup, address
     port = config["web"]["port"]
     started = float(round(time.time()))   # whole seconds: what it announces is what it compares (hub election)
     hub = None
@@ -259,7 +264,25 @@ def main(argv=None) -> int:
 
             from bongo import update as updates
 
-            updates.keep_checking(lambda: cfg.load(args.config), Path(args.config).parent)
+            from zoneinfo import ZoneInfo
+
+            from bongo import schedule as schedules
+
+            told = []
+
+            def quiet() -> bool | None:   # the sleep hours: a good moment to install a downloaded update (None: it has none)
+                try:
+                    config = cfg.load(args.config)
+                    tz = ZoneInfo(config["timezone"]) if config.get("timezone") else None
+                    rule = schedules.Schedule.from_config(config)
+                    return rule.asleep(dt.datetime.now(tz)) if rule.sleeps else None
+                except Exception as error:   # noqa: BLE001 - a config that can't say: no sleep hours (said once)
+                    if not told:
+                        told.append(1)
+                        logging.warning("couldn't work out the sleep hours for automatic updates: %s", error)
+                    return None
+
+            updates.keep_checking(lambda: cfg.load(args.config), Path(args.config).parent, quiet=quiet)
         except Exception as error:
             logging.warning("the daily look for a new version didn't start: %s", error)
         import atexit

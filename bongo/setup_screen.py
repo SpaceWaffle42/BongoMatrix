@@ -8,6 +8,9 @@ Two views take turns, ``VIEW_SECONDS`` each:
   (on a short panel, two views: ``WI-FI`` and the name, ``PASSWORD`` and the password).
 - **page**: ``SETUP PAGE`` / ``10.42.0.1``, for a phone that doesn't open the setup page by itself.
 
+In offline mode the words view says ``OFFLINE MODE`` and, last, how long setup stays open (``closes in 4:32``); once it
+has closed (or someone using it turned offline mode off) a short message shows for a few seconds (``Status.notice``).
+
 While it tries a network from the setup page: ``TRYING`` and the network's name. After a failed try
 the words view says ``NOT JOINED, SEE PHONE`` first (the setup page says why).
 
@@ -44,6 +47,8 @@ class SetupScreen:
 
     def _state(self):
         s = self.status()
+        if s is not None and s.notice and self.clock() < s.notice_until and s.state != "joining":
+            return ("notice", *s.notice)
         if s is None or s.state not in ("setup", "joining"):
             return None
         if s.state == "joining":
@@ -51,7 +56,7 @@ class SetupScreen:
         hotspot = s.hotspot   # read once: setup may close meanwhile
         if not hotspot:
             return None
-        return ("setup", hotspot["ssid"], hotspot["password"], s.error or "")
+        return ("setup", hotspot["ssid"], hotspot["password"], s.error or "", bool(s.offline))
 
     def overlay(self, frame: Image.Image) -> Image.Image:
         key = self._state()
@@ -65,6 +70,9 @@ class SetupScreen:
         w, h = frame.size
         img = Image.new("RGB", (w, h), netname.BG)
         t = now - self._since
+        if key[0] == "notice":
+            self._lines(img, 0, w, [(key[1], WHITE, None), (key[2], WARM, None), (key[3], BLUE, None)], t)
+            return img
         if key[0] == "joining":
             dots = "." * (1 + int(t * 2) % 3)
             self._lines(img, 0, w, [("TRYING" + dots, BLUE, "TRYING..."), (key[1], WHITE, None)], t)
@@ -90,6 +98,10 @@ class SetupScreen:
             self._lines(img, 0, w, [("PASSWORD", BLUE, None), (key[2], WARM, None)], tv)
         elif view == "page":
             self._lines(img, 0, w, [("SETUP PAGE", BLUE, None), (net.SETUP_ADDRESS, WARM, None)], tv)
+        elif key[4]:
+            left = max(0, int(self.status().offline_left))
+            self._lines(img, 0, w, [("OFFLINE MODE", BLUE, None), (key[1], WHITE, None), (key[2], WARM, None),
+                                    (f"closes in {left // 60}:{left % 60:02d}", WHITE, "closes in 0:00")], tv)
         else:
             self._lines(img, 0, w, [("JOIN WI-FI", BLUE, None), (key[1], WHITE, None),
                                     ("PASSWORD", BLUE, None), (key[2], WARM, None)], tv)   # as typed: case matters

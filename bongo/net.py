@@ -21,7 +21,9 @@ with a fake NetworkManager and a fake clock.
 """
 from __future__ import annotations
 
+import glob
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -49,6 +51,11 @@ AWAKE = "/etc/NetworkManager/conf.d/bongo-wifi-awake.conf"   # Wi-Fi power savin
 JOIN_WAIT = 50          # s NetworkManager may take to join a network from the setup page
 JOIN_LIMIT = 3 * 60     # a join still going after this long is given up (setup reopens)
 SEEN_WAIT = 15          # s to wait for a network to show in the list once the hotspot has gone (the radio turns round)
+OFFLINE_WINDOW = 5 * 60  # offline mode: setup stays open this long after the Matrix starts, then closes for good
+OFFLINE_OPEN_AFTER = 30  # ...opening once it has had this long to find a saved network
+NOTICE = 6               # s a one-off message (setup closed, offline mode off) stays on the panel
+LEASES = "/var/lib/NetworkManager/dnsmasq-*.leases"   # who has joined the setup hotspot (its DHCP leases)
+ADAPTERS_AGE = 10       # s the list of Wi-Fi adapters is kept before it's asked for again (the setup page asks every 3 s)
 # The setup hotspot is plain WPA2 with AES and no protected management frames: NetworkManager's own defaults
 # (it offers WPA3 and PMF where it thinks it can) make many phones answer "incorrect password".
 HOTSPOT_SECURITY = ("wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn", "wifi-sec.pairwise", "ccmp",
@@ -98,6 +105,9 @@ class Network:
     secure: bool = True
     saved: bool = False
     active: bool = False
+    bands: tuple = ()      # "2.4" and/or "5": what it was heard on
+    device: str = ""       # the Wi-Fi adapter that hears it best
+    devices: tuple = ()    # every adapter that hears it: one on 5 GHz first, then the strongest
 
 
 @dataclass
@@ -115,11 +125,32 @@ class Status:
     joining: str | None = None         # the network it's trying while state is "joining"
     retype: str | None = None          # a saved network whose saved password was refused: the setup page asks for it
     scanning: bool = False             # setup's hotspot is briefly off while it looks around
+    offline: bool = False              # offline mode is on (Settings > Wi-Fi)
+    offline_left: int = 0              # s until the setup hotspot closes for good, while it is open in offline mode
+    notice: tuple = ()                 # a one-off message for the panel (lines), shown until ``notice_until``
+    notice_until: float = 0.0
 
     def public(self) -> dict:
         return {"state": self.state, "ssid": self.ssid, "wired": self.wired, "since": self.since,
                 "hotspot": self.hotspot, "note": self.note, "bands": list(self.bands),
-                "error": self.error, "joining": self.joining, "scanning": self.scanning, "retype": self.retype}
+                "error": self.error, "joining": self.joining, "scanning": self.scanning, "retype": self.retype,
+                "offline": self.offline, "offline_left": self.offline_left}
+
+
+def band_of(freq: str) -> str:
+    """"2.4" or "5" from nmcli's FREQ ("2437 MHz"); "" for anything else (6 GHz, or not given)."""
+    digits = re.match(r"\d+", (freq or "").strip())
+    mhz = int(digits.group()) if digits else 0
+    return "2.4" if 2300 <= mhz < 2600 else "5" if 4900 <= mhz < 5900 else ""
+
+
+def adapter_kind(dev: str, sysfs: str = "/sys/class/net") -> str:
+    """"usb" for a USB Wi-Fi adapter, "onboard" for the Pi's own chip (it sits on the SD/MMC bus), else "wifi"."""
+    try:
+        path = os.path.realpath(f"{sysfs}/{dev}")
+    except OSError:
+        return "wifi"
+    return "usb" if "/usb" in path else "onboard" if "mmc" in path else "wifi"
 
 
 def current_country(run=subprocess.run) -> str | None:
@@ -252,9 +283,22 @@ class Manager:
         self.last_nudge = self.last_check = self.last_used = -1e9
         self._lock = threading.RLock()
         self.wifi = None
+        self.adapter = ""                  # the Wi-Fi adapter chosen in Settings ("": the one that hears the network best)
+        self._heard: dict[str, Network] = {}   # networks the last look for a join saw, by name
+        self._adapters: tuple = (-1e9, [])     # (when the adapters were asked for, the answer)
         self.nearby: list[Network] = []   # the last scan before or during setup (the setup page's list)
         self._join_id = 0                  # which try is current: a stale one never touches the state
         self._setup_pw: str | None = None  # one password for a whole setup session
+        # offline mode (Settings > Wi-Fi): for a Matrix going where there's no internet. Setup opens for ``OFFLINE_WINDOW``
+        # after it starts, then closes and stays closed, so no connect screen keeps coming back.
+        self.offline_mode, self.offline_retry = False, True
+        self.wifi_once = False             # it has been on a Wi-Fi network (a cable doesn't count): offline mode is allowed
+        self.window_until = clock() + OFFLINE_WINDOW   # (a restart always opens a new one; so does Reopen setup)
+        self.on_wifi = None                # called once when it first joins a Wi-Fi network
+        self.on_offline_off = None         # called when someone using setup switches offline mode off
+        self.leases = LEASES
+        self._opened_wall = 0.0            # (wall clock) when the hotspot last opened: older leases are from before
+        self._radio_off = False            # we switched the Wi-Fi radio off (offline mode without reconnecting)
 
     # -- what NetworkManager knows -------------------------------------------------------------
     def devices(self) -> list[tuple[str, str, str]]:
@@ -347,19 +391,28 @@ class Manager:
         """Networks in range, strongest first, one entry per name. ``rescan``: True looks around now; False
         only reads what the radio last saw; None lets NetworkManager decide (it looks if its list is over 30 s
         old). Looking around takes the Pi Zero's one radio off its network for a moment."""
-        args = ["-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
+        args = ["-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,DEVICE,FREQ", "device", "wifi", "list"]
         if rescan is not None:
             args += ["--rescan", "yes" if rescan else "no"]
-        saved, seen = set(self.saved_networks()), {}
+        saved, seen, heard = set(self.saved_networks()), {}, {}
         for ln in self.run(*args).splitlines():
-            active, ssid, signal, security = (fields(ln) + ["", "", "", ""])[:4]
+            active, ssid, signal, security, device, freq = (fields(ln) + [""] * 6)[:6]
             if not ssid:
                 continue   # hidden networks are typed in by name on the setup page
             n = Network(ssid, int(signal or 0), security not in ("", "--"), ssid in saved, active == "yes")
+            band, per = band_of(freq), heard.setdefault(ssid, {"bands": set(), "devices": {}})
+            if band:
+                per["bands"].add(band)
+            if device:   # each adapter that hears it: on 5 GHz first, then the strongest
+                per["devices"][device] = max(per["devices"].get(device, (False, -1)), (band == "5", n.signal))
             # one name can be several radios (2.4 + 5 GHz): the one it's joined to wins, then signal,
             # or a stronger idle radio hides the connection and setup would replace a working network
             if ssid not in seen or (n.active, n.signal) > (seen[ssid].active, seen[ssid].signal):
                 seen[ssid] = n
+        for ssid, n in seen.items():
+            n.bands = tuple(b for b in ("2.4", "5") if b in heard[ssid]["bands"])
+            n.devices = tuple(d for d, _ in sorted(heard[ssid]["devices"].items(), key=lambda kv: kv[1], reverse=True))
+            n.device = n.devices[0] if n.devices else ""
         return sorted(seen.values(), key=lambda n: (-n.active, -n.signal))
 
     def link(self) -> tuple[bool, str | None, bool]:
@@ -378,13 +431,59 @@ class Manager:
                     online, ssid = True, active[0].ssid
         return online, ssid, wired
 
-    def bands(self) -> tuple:
-        """Which bands the Wi-Fi chip supports: a Pi Zero (2) W only does 2.4 GHz (setup page hint)."""
+    def bands(self, device: str | None = None) -> tuple:
+        """Which bands the Wi-Fi adapter supports (any of them, without ``device``): a Pi Zero (2) W's own chip
+        only does 2.4 GHz, a USB adapter may do 5 GHz too (setup page hint)."""
+        five = False
+        for dev in [device] if device else (self.wifi_devices() or [self.wifi or "wlan0"]):
+            try:
+                caps = self.run("-t", "-f", "WIFI-PROPERTIES", "device", "show", dev)
+            except RuntimeError:
+                continue
+            five = five or "5GHZ:YES" in caps.upper().replace(" ", "")
+        return ("2.4", "5") if five else ("2.4",)
+
+    def wifi_devices(self) -> list[str]:
         try:
-            caps = self.run("-t", "-f", "WIFI-PROPERTIES", "device", "show", self.wifi or "wlan0")
+            return [dev for dev, kind, _state in self.devices() if kind == "wifi"]
         except RuntimeError:
-            return ("2.4",)
-        return ("2.4", "5") if "5GHZ:YES" in caps.upper().replace(" ", "") else ("2.4",)
+            return []
+
+    def pick_device(self, heard: Network | None) -> str:
+        """The Wi-Fi adapter to use for a network: the one chosen in Settings (while it's here), else one that
+        hears the network (on 5 GHz first, then the strongest), else the first adapter. A Pi Zero's own radio
+        only hears 2.4 GHz, so a 5 GHz network is heard only by a USB adapter: joining with the first adapter
+        listed always failed, though the network was in the list."""
+        here = self.wifi_devices()
+        known = heard.devices if heard else ()   # (a chosen adapter that can't hear this network is no use for it)
+        if self.adapter and (self.adapter in here or not here) and (not known or self.adapter in known):
+            return self.adapter
+        for dev in known:
+            if dev in here or not here:
+                return dev
+        return self.wifi or "wlan0"
+
+    def join_device(self, ssid: str) -> str:
+        return self.pick_device(self._heard.get(ssid) or next((n for n in self.nearby if n.ssid == ssid), None))
+
+    def adapters(self) -> list[dict]:
+        """The Wi-Fi adapters, for the setup page and Settings: which, what kind, what bands, and whether it's on a
+        network. Kept ``ADAPTERS_AGE`` seconds (the setup page asks every few seconds)."""
+        now = self.clock()
+        if now - self._adapters[0] < ADAPTERS_AGE:
+            return self._adapters[1]
+        out = [{"device": dev, "kind": adapter_kind(dev), "bands": list(self.bands(dev)), "in_use": state == "connected"}
+               for dev, kind, state in self.devices() if kind == "wifi"]
+        self._adapters = (now, out)
+        return out
+
+    def choose_adapter(self, device: str) -> bool:
+        """Settings > Wi-Fi > Join with: this adapter for every network (\"\": let the Matrix choose). False: it
+        has no adapter by that name."""
+        if device and device not in self.wifi_devices():
+            return False
+        self.adapter = device
+        return True
 
     # -- the setup hotspot ------------------------------------------------------------------------
     def open_setup(self, why: str, keep_password: bool = False) -> None:
@@ -401,6 +500,8 @@ class Manager:
             self._enter("setup", why)
             self.status.bands = self.bands()
             self.last_check = self.last_used = self.clock()
+            self._opened_wall = time.time()
+            self.status.offline_left = max(0, int(self.window_until - self.clock())) if self.offline_active() else 0
             log.info("setup opened (%s): join %s", why, ssid)
 
     def _hotspot(self, ssid: str, pw: str) -> None:
@@ -438,12 +539,81 @@ class Manager:
     def used(self) -> None:
         """The setup page was used: keep setup open (``SETUP_IDLE`` counts from now)."""
         self.last_used = self.clock()
+        if self.status.state == "setup":
+            self._someone_came()
+
+    # -- offline mode ---------------------------------------------------------------------------------
+    def offline_active(self) -> bool:
+        """On, and allowed: only a Matrix that has joined Wi-Fi once can go offline (a new one must never lock itself out)."""
+        return self.offline_mode and self.wifi_once
+
+    def window_open(self) -> bool:
+        return self.clock() < self.window_until
+
+    def set_offline(self, mode: bool | None = None, retry: bool | None = None) -> bool:
+        """Settings > Wi-Fi: False if offline mode was asked for before it has ever joined Wi-Fi."""
+        with self._lock:
+            if mode and not self.wifi_once:
+                return False
+            if mode is not None:
+                self.offline_mode = bool(mode)
+            if retry is not None:
+                self.offline_retry = bool(retry)
+            self.status.offline = self.offline_active()
+            back = self._radio_off and (not self.offline_active() or self.offline_retry)
+        if back:   # (it was switched off for "no Wi-Fi attempts": back on for the other choices)
+            self._radio("on")
+        return True
+
+    def _radio(self, state: str) -> None:
+        try:
+            self.run("radio", "wifi", state, timeout=10)
+            self._radio_off = state == "off"
+        except RuntimeError as error:
+            log.info("couldn't switch Wi-Fi %s: %s", state, error)
+
+    def hotspot_clients(self) -> bool:
+        """Whether a phone or PC has joined the setup hotspot since it opened (it was given an address)."""
+        try:
+            return any(os.path.getsize(f) > 0 and os.path.getmtime(f) >= self._opened_wall for f in glob.glob(self.leases))
+        except OSError:
+            return False
+
+    def _someone_came(self) -> None:
+        """A phone or PC came to the setup hotspot while offline mode was on: they mean to connect the Matrix, so
+        offline mode goes off (and stays off) and the panel says so."""
+        with self._lock:
+            if not self.offline_active():
+                return
+            self.offline_mode = self.status.offline = False
+            self.status.offline_left = 0
+            self.status.notice = ("OFFLINE OFF", "Someone joined", "setup")
+            self.status.notice_until = self.clock() + NOTICE
+            log.info("someone joined setup: offline mode is off")
+        if self.on_offline_off:
+            try:
+                self.on_offline_off()
+            except Exception as error:   # (saving it is best effort: it's off in memory either way)
+                log.warning("couldn't save offline mode off: %s", error)
+
+    def _silence(self) -> None:
+        """The setup window is over in offline mode: close setup, say so once, and stay quiet."""
+        self.close_setup("offline mode: the setup window is over")
+        self._enter("offline", "offline mode")
+        self.status.offline, self.status.offline_left = True, 0
+        self.status.notice = ("SETUP CLOSED", "Offline mode", "Reboot: reopen")
+        self.status.notice_until = self.clock() + NOTICE
+        if not self.offline_retry:   # no Wi-Fi attempts at all: NetworkManager's own reconnecting too
+            self._radio("off")
 
     def reopen(self) -> bool:
         """Settings > Wi-Fi > Reopen setup: leave the network and open setup now (not mid-join)."""
         with self._lock:
             if self.status.state in ("setup", "joining"):
                 return self.status.state == "setup"
+            if self.offline_active():
+                self.window_until = self.clock() + OFFLINE_WINDOW   # setup asked for by hand: it keeps its 5 minutes
+            self._radio("on")   # (offline mode without reconnecting leaves it off)
             self.open_setup("asked for in Settings")
             return True
 
@@ -509,7 +679,7 @@ class Manager:
         if country:
             self.country(country)
         args = ["--wait", str(JOIN_WAIT), "device", "wifi", "connect", ssid] + \
-            (["password", password] if password else []) + ["ifname", self.wifi or "wlan0"]
+            (["password", password] if password else []) + ["ifname", self.join_device(ssid)]
         try:   # a saved network with no password typed: its own saved connection, with the password it keeps
             mine = self.saved_networks().get(ssid) if not password else None
         except RuntimeError:
@@ -518,11 +688,14 @@ class Manager:
             if mine:
                 if not hidden:                             # (a hidden one never shows in a list: no use waiting)
                     self._wait_until_seen(ssid, ident)
-                self.run("--wait", str(JOIN_WAIT), "connection", "up", mine, timeout=JOIN_WAIT + 15)
+                dev = self.join_device(ssid)   # (named only when it isn't the first adapter: NetworkManager picks well alone)
+                self.run("--wait", str(JOIN_WAIT), "connection", "up", mine, *(("ifname", dev) if dev != (self.wifi or "wlan0") else ()),
+                         timeout=JOIN_WAIT + 15)
             elif hidden:   # never in a scan, so nmcli can't tell its security: a profile that says so
                 self._join_by_profile(ssid, password, hidden=True)
             else:
                 self._wait_until_seen(ssid, ident)
+                args[-1] = self.join_device(ssid)   # (heard by now: the adapter that hears it)
                 try:
                     self.run(*args, timeout=JOIN_WAIT + 15)
                 except RuntimeError as error:
@@ -577,7 +750,9 @@ class Manager:
         end = self.clock() + SEEN_WAIT
         while True:
             try:
-                if any(n.ssid == ssid for n in self.scan(rescan=True)):
+                found = next((n for n in self.scan(rescan=True) if n.ssid == ssid), None)
+                if found:
+                    self._heard[ssid] = found   # which adapter hears it: the join uses that one
                     return True
             except RuntimeError:
                 pass   # "scanning not allowed" just now: look again in a moment
@@ -589,7 +764,7 @@ class Manager:
 
     def _join_by_profile(self, ssid: str, password: str, hidden: bool) -> None:
         """Join from a profile that names the security itself (a hidden network, or one the list doesn't show)."""
-        self.run("connection", "add", "type", "wifi", "ifname", self.wifi or "wlan0", "con-name", ssid, "ssid", ssid,
+        self.run("connection", "add", "type", "wifi", "ifname", self.join_device(ssid), "con-name", ssid, "ssid", ssid,
                  *(("802-11-wireless.hidden", "yes") if hidden else ()),
                  *(("wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password) if password else ()))
         self.run("--wait", str(JOIN_WAIT), "connection", "up", ssid, timeout=JOIN_WAIT + 15)
@@ -652,8 +827,10 @@ class Manager:
         names = self.saved_networks()
         for n in nearby:
             if n.saved:   # (one whose saved password was refused too: the refusal may have been a weak signal)
+                dev = self.pick_device(n)
                 try:
-                    self.run("connection", "up", names.get(n.ssid, n.ssid), timeout=40)
+                    self.run("connection", "up", names.get(n.ssid, n.ssid), *(("ifname", dev) if dev != (self.wifi or "wlan0") else ()),
+                             timeout=40)
                     return
                 except RuntimeError as error:
                     log.info("couldn't join %s: %s", n.ssid, error)
@@ -667,7 +844,15 @@ class Manager:
                     self._failed(st.joining or "the network", f"Couldn't join {st.joining}: the network didn't answer in time.")
                 return self.status.state
             if st.state == "setup":
-                if now - self.last_used >= SETUP_IDLE:
+                if self.offline_active():
+                    if self.hotspot_clients():
+                        self._someone_came()
+                    elif not self.window_open():
+                        self._silence()
+                        return self.status.state
+                    else:
+                        st.offline_left = max(0, int(self.window_until - now))
+                if now - self.last_used >= SETUP_IDLE and not (self.offline_active() and self.window_open()):
                     self.close_setup("nobody used setup for 15 minutes")
                 elif now - self.last_check >= RECHECK:
                     self.last_check = now
@@ -684,11 +869,32 @@ class Manager:
             if online and ssid is not None and ssid == st.retype:
                 st.retype = None                           # on it after all (the router's password put back, say)
             if online:
+                if ssid and not self.wifi_once:
+                    self.wifi_once = True
+                    if self.on_wifi:
+                        try:
+                            self.on_wifi()
+                        except Exception as error:   # (not saved: not kept, so the next tick tries again)
+                            self.wifi_once = False
+                            log.warning("couldn't save that it has joined Wi-Fi: %s", error)
                 self._enter("connected", "on a cable" if wired else f"on {ssid}")
+                st.offline = self.offline_active()
                 return st.state
-            if st.state in ("starting", "connected"):
+            offline = self.offline_active()
+            st.offline = offline
+            if offline and not self.window_open():   # silenced: no setup, no connect screen
+                if st.state != "offline":
+                    self._enter("offline", "offline mode")
+                if not self.offline_retry and not self._radio_off:
+                    self._radio("off")   # (it was online when the window ended: no attempts either)
+                if self.offline_retry and now - self.last_nudge >= NUDGE and self.saved():
+                    self.nudge()   # (internet that drops out comes back by itself)
+                return st.state
+            if st.state in ("starting", "connected", "offline"):
                 self._enter("connecting", "looking for a saved network")
             wait = SETUP_AFTER if self.settled() else SETUP_AFTER_NEW
+            if offline:
+                wait = min(wait, OFFLINE_OPEN_AFTER)
             if not self.saved() or now - st.since >= wait:
                 self.open_setup("no saved network yet" if not self.saved() else
                                 "no saved network for 5 minutes" if wait == SETUP_AFTER else "its saved network isn't here")
