@@ -671,8 +671,8 @@ def toy(s, name):
 
 def stalk_toy(art) -> str | None:
     """The toy she stalks and bats about: her own first one (not the ball: that's playing), else none."""
-    for t in art.tuning.get("toys", ()):
-        if t.get("mode") == "bat" and t.get("name") != "ball" and t.get("name") in art.toys:
+    for t in art.tuning.get("toys", ()):   # (not the one resting at her toy home: that's her ball, Decor's toy)
+        if t.get("mode") == "bat" and t.get("name") not in ("ball", art.toy) and t.get("name") in art.toys:
             return t["name"]
     return None
 
@@ -682,7 +682,10 @@ def _carrot(s):
     if own is None:                         # nothing of her own to eat: her ball instead
         return playing(s, "playing")
     nose = own.get("nose", 18)              # how far in front of her feet her nose is when she eats
+    resting = s.art.toy == own["name"]      # (Decor: the carrot at her toy home is the one she eats)
     s.start(*s.bed, anywhere=True)
+    if resting:
+        s.ball = None
     s.hold("meow_sit", 0, 700)
     cx, floor = s.stage.at(44, 28)
     s.toy = [own["name"], cx, floor, True, 0]   # tip towards her
@@ -693,6 +696,8 @@ def _carrot(s):
     s.toy = None                            # all gone
     s.play("wash_sit")
     s.hold("meow_sit", 0, 900)
+    if resting:                             # ...and a fresh one at her toy home
+        s.ball = list(ball_home(s.art, s.stage))
 
 
 BANNER_SLIDE_MS = 280   # the hungry banner slides in from the top and back out

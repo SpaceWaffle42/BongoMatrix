@@ -39,6 +39,8 @@ class Art:
     tuning: dict = field(default_factory=dict)  # per-animal scene tweaks (see scenes.py): bowl, ball, reach, zoomies, toy, gait
     toys: dict = field(default_factory=dict)    # name -> (image, dx, dy): placed by the middle of its bottom edge
     pieces: tuple = ()  # what stands on her home's floor: (depth key, x, y, mask, name) (floor_pieces)
+    toy: str = "ball"   # what rests at her toy home and she bats about (``ball``): her ball, or the decor's toy
+    ball_at: tuple = (-4, -4)   # where ``ball``'s top left is from the toy's point (the ball's own; others sit as it)
     sized: dict = field(default_factory=dict, repr=False)   # (frame id, rows) -> the frame shrunk for depth
 
     @property
@@ -140,9 +142,12 @@ def sheet(kind: str = "cat", coat: str = "") -> Image.Image:
 
 
 @lru_cache(maxsize=len(ORDER) + 16)   # every kind (and a few coats or outfits besides)
-def load(kind: str = "cat", coat: str = "", outfits: tuple = ()) -> Art:
+def load(kind: str = "cat", coat: str = "", outfits: tuple = (), decor: tuple = ()) -> Art:
     """The art for one pet (bongo/pets.py): ``<kind>.json``, the coat's atlas, and the outfits
-    she's wearing (collar, Santa hat...: names from ``<kind>.json``; unknown ones are ignored)."""
+    she's wearing (collar, Santa hat...: names from ``<kind>.json``; unknown ones are ignored).
+    ``decor`` (Pet.decor): her own home furnished as chosen on the Decor card (decor.py); () is her own home."""
+    if decor:
+        return furnished(load(kind, coat, outfits), kind, decor)
     index, atlas = _index(kind), sheet(kind, coat)
     crop = lambda r: atlas.crop((r[0], r[1], r[0] + r[2], r[1] + r[3]))
     airborne = set(index.get("airborne", ()))
@@ -161,6 +166,25 @@ def load(kind: str = "cat", coat: str = "", outfits: tuple = ()) -> Art:
     toys = {name: (crop(r), r[4], r[5]) for name, r in index.get("toys", {}).items()}
     return Art(animations, room, empty, lit_night(base, index["night_light"]), crop(index["ball"]),
                index.get("tuning", {}), toys, floor_pieces(index.get("pieces", {})))
+
+
+def furnished(art: Art, kind: str, decor: tuple) -> Art:
+    """``art`` in her own home furnished as ``decor``: its day, empty-bowl and night rooms, the pieces on its floor
+    (depth keys) and the toy at her toy home. The rest (her, her outfits, her other toys) is the same art."""
+    from dataclasses import replace
+
+    from . import decor as furnish
+    if not furnish.available() or furnish.home_of(kind) is None:
+        return art
+    day, empty, base = furnish.rooms(kind, decor)
+    out = {"room": day, "empty": empty, "night": lit_night(base, _index(kind)["night_light"]),
+           "pieces": floor_pieces(furnish.pieces(kind, decor))}
+    toy = furnish.toy_of(kind, decor)
+    if toy and toy != art.toy and furnish.frames(toy):
+        pic, ball = furnish.frames(toy)[0][0], art.ball
+        out.update(toy=toy, ball=pic, ball_at=(art.ball_at[0] + (ball.width - pic.width) // 2,
+                                               art.ball_at[1] + ball.height - pic.height))
+    return replace(art, **out, sized={})
 
 
 def floor_pieces(entries: dict) -> tuple:

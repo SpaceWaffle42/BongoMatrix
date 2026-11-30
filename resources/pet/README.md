@@ -18,5 +18,12 @@ Each home, place and room also lists the pieces that stand on its floor with the
 they stand on; `tools/house_pets_src/homes/ground.json` says how each is worked out): the pet, her toys and those
 pieces are drawn back to front by it, and up on a piece she counts as standing at its foot (her size too).
 
+`decor/` is the Decor card's (the Pet module's settings): every bed, bowl, toy, post, hideout, wallpaper and floor
+(drawn in the Animator, `tools/house_pets_src/decor/projects`) at its spot in the 64x32 home with its depth key, each
+home's backdrop, Back and NightSky layers, and each animal's options, labels and themes (`decor/rules.json`). A pet's
+own home is made of these pieces too, so its default decor is exactly the home above. The eight places' own layers are
+there as well: a bed, bowl or toy chosen on the Decor card goes with the pet to every place (council 30 Nov); the
+post, hideout, wallpaper and floor stay home.
+
 They are built from the saved Animator projects by `tools/build_house_pets.py`, not edited by hand.
 All of it is our own art and may be passed on: every build ships it.

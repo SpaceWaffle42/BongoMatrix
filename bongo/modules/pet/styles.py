@@ -9,10 +9,10 @@ from PIL import Image, ImageDraw
 
 from bongo.module import Style
 
-from .art import H, W, at_size, load, missing, no_art
+from .art import H, W, at_size, floor_pieces, lit_night, load, missing, no_art
 from bongo.pets import wearing
 
-from . import places, roam
+from . import decor, places, roam
 from .scenes import BANNER_SLIDE_MS, MODES, STRIDE, TAG_RISE_MS, record_loop, stage_for
 
 # The engine's 3x5 font: tiny, and the same on every panel.
@@ -294,15 +294,28 @@ class _Scene(Style):
         self.art = None
         if missing(self.ctx.pet.kind):                  # (a checkout without its art)
             return
-        self.art = load(self.ctx.pet.kind, self.ctx.pet.coat, wearing(self.ctx.pet, self.ctx.now().date()))
         self.place = places.get(self.settings["place"])
+        # her own home is furnished as the Decor card says; to the eight places she takes her chosen bed, bowl and
+        # toy (council 30 Nov); a bigger room keeps its own furniture
+        mine = getattr(self.ctx.pet, "decor", ())
+        visiting = self.settings["place"] in places.PLACES and decor.available()
+        carried = decor.travelling(mine) if visiting else ()
+        self.art = load(self.ctx.pet.kind, self.ctx.pet.coat, wearing(self.ctx.pet, self.ctx.now().date()),
+                        mine if not self.place else tuple((s, v) for s, v in carried if s == "toy"))
         # a bigger room has its own size, bed, bowl and floor; her own home and the places all have the front-floor one
         self.stage = stage_for(self.art, self.place)
         day, empty, night = places.rooms(self.settings["place"]) if self.place else (self.art.room, self.art.empty, self.art.night)
+        if any(s in ("bed", "bowl") for s, _ in carried):   # a place with her own bed or bowl in it
+            key, kind = self.settings["place"], self.ctx.pet.kind
+            day, empty, base = decor.place_rooms(key, kind, carried)
+            night = lit_night(base, self.place.light)
         self.rooms = {"day": day, "empty": empty, "night": night}
         if hasattr(self.place, "floor_pieces"):   # a bigger room: its bowl's own outline, full or empty
             full, empty = self.place.floor_pieces(True), self.place.floor_pieces(False)
             self.pieces = {"day": full, "night": full, "empty": empty}
+        elif any(s in ("bed", "bowl") for s, _ in carried):
+            self.pieces = dict.fromkeys(("day", "night", "empty"),
+                                        floor_pieces(decor.place_pieces(self.settings["place"], self.ctx.pet.kind, carried)))
         else:
             self.pieces = dict.fromkeys(("day", "night", "empty"), (self.place or self.art).pieces)
         self.timeline = record_loop(self.art, self.modes(), self.ctx.pet.name, self.stage)   # seamless: scenes link up
@@ -347,6 +360,8 @@ class _Scene(Style):
         lit = 1.0
         if shot.fade and "night" in (shot.fade[0], shot.room):   # her ball dims with the light
             lit = 1 - shot.fade[1] if shot.room == "night" else shot.fade[1]
+        self.before = self.timeline[k - 1][0] if k > 0 else None   # (a toy only moves on from its resting frame
+        self.clock = clock                                          #  while it moves: toy_frame)
         self.draw_scene(img, shot, frame, lit)
         if self.place:   # what moves over her: snow, fireflies, leaves (crossing over as the lights change)
             img = img.convert("RGB")
@@ -457,13 +472,20 @@ class _Scene(Style):
             out.append((key, order, lambda img: _paste(img, small, left, top),
                         ("toy", (left + box[0], top + box[1], left + box[2], top + box[3]))))
 
+        before = getattr(self, "before", None)
         if shot.ball:
             over = stage.front and math.floor(shot.cat[1] + 0.5) < math.floor(shot.ball[1] + 0.5)   # (rows as drawn)
-            toy("ball", art.ball, -4, -4, *shot.ball, over, int, dim=lit)
+            moving = bool(before and before.ball and tuple(before.ball) != tuple(shot.ball))
+            pic, fx, fy = toy_frame(art.toy, art.ball, moving, shot.ball[0], getattr(self, "clock", 0))
+            toy("ball", pic, art.ball_at[0] + fx, art.ball_at[1] + fy, *shot.ball, over, int, dim=lit)
         if shot.toy and shot.toy[0] in art.toys:
             name, tx, ty, flipped, bitten = shot.toy
             pic, dx, dy = art.toys[name]
-            toy("toy", pic, dx, dy, tx, ty, shot.tag in ("meow_sit", "wash_sit"), lambda v: int(round(v)), flipped, bitten)
+            moving = bool(before and before.toy and before.toy[0] == name and tuple(before.toy[1:3]) != (tx, ty)
+                          and not bitten)
+            pic, fx, fy = toy_frame(name, pic, moving, tx, getattr(self, "clock", 0))
+            toy("toy", pic, dx + fx, dy + fy, tx, ty, shot.tag in ("meow_sit", "wash_sit"), lambda v: int(round(v)),
+                flipped, bitten)
         return out
 
     def draw_scene(self, img, shot, frame, lit):
@@ -471,6 +493,19 @@ class _Scene(Style):
         self.bare = img.copy()   # the room as it is this frame, without her: what's in front of her comes from it
         for _, _, draw, _ in sorted(self.things(shot, frame, lit), key=lambda d: d[:2]):
             draw(img)
+
+
+def toy_frame(name: str, rest, moving: bool, x: float, clock: float) -> tuple:
+    """(picture, dx, dy) of toy ``name`` this frame. Still (``rest``, its resting picture) unless it is moving
+    (24 Nov: toys don't move unless they're played with): then a ball or yarn rolls (its frame follows how
+    far it has gone) and anything else wiggles. (dx, dy): from the resting picture's top left."""
+    if not moving:
+        return rest, 0, 0
+    frames = decor.frames(name)
+    if len(frames) < 2:
+        return rest, 0, 0
+    k = int(abs(x)) // 2 if decor.mode(name) == "roll" else int(clock // 200)
+    return frames[k % len(frames)]
 
 
 def ground(shot) -> float:

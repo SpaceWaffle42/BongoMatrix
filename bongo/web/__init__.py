@@ -1450,6 +1450,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     from bongo.web import panel_preview
     panel_preview.register(app, modules=modules, live=live, pairing=pairing, load=load, cookie=COOKIE, fonts=fonts)
 
+    # -- the Pet module's Decor card: what each pet's home can have, its preview, Show on the Matrix (pet_decor.py) --
+    from bongo.web import pet_decor
+    pet_decor.register(app, modules=modules, live=live, pairing=pairing, load=load, cookie=COOKIE, fonts=fonts)
+
     @app.get("/api/places")
     def place_search():
         """Real places matching what's typed, for location settings (name -> coordinates)."""

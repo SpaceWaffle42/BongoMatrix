@@ -376,6 +376,7 @@ def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> 
     if all(isinstance(config.get(key) or [], list) for key in ("playlist", "overlays")):   # (else validate() says so)
         notes += pets.adopt(config)  # before the Pet entries lose their own name
     notes += pets.migrate(config)    # the old pack's cat and bunny are gone: ours instead
+    notes += pets.migrate_decor(config)   # the pets' decor: old slot names, and what this Matrix can't show, go
     off = config.get("modules_off")
     if isinstance(off, list) and any(m not in modules for m in off):   # a module that's no longer installed
         config["modules_off"] = [m for m in off if m in modules]

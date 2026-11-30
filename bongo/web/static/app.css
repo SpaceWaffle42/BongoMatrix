@@ -815,3 +815,37 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .left-out .tag { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; vertical-align: baseline; }   /* goes to the next line whole */
 .pet-page .leave-ask { flex-wrap: wrap; align-items: center; scroll-margin: 40vh 0; }
 .pet-page .leave-ask[hidden] { display: none; }
+
+/* Decor card on the Pet page (petdecor.js): themes and a row of picture tiles per slot; the page's preview shows it */
+.decor-bar { align-items: center; }
+.decor-status { min-height: 18px; }
+.decor-themes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.decor-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.decor-tile { display: grid; gap: 4px; align-content: start; justify-items: center; min-height: 44px; padding: 6px; border-radius: 0;
+  background: var(--well); border: 2px solid var(--line-2); color: var(--soft); font: inherit; font-size: 12px; line-height: 1.25;
+  text-align: center; cursor: pointer; }
+.decor-tile:hover { color: var(--text); border-color: #3A3F47; }
+.decor-tile[aria-checked="true"], .decor-tile[aria-pressed="true"] { border-color: var(--amber); color: var(--amber-hover); background: var(--amber-card); }
+.decor-tile img { display: block; width: 100%; height: 44px; object-fit: contain; image-rendering: pixelated; background: #1B1D24; }
+.decor-tile.wide img, .decor-theme img { height: auto; aspect-ratio: 64 / 13; object-fit: cover; }
+.decor-theme img { aspect-ratio: 2 / 1; background: #050506; }
+.decor-tile.wide[data-slot="floor"] img { aspect-ratio: 64 / 19; }
+.decor-none { display: grid; place-items: center; width: 100%; height: 44px; background: #1B1D24; color: var(--muted); font-size: 18px; }
+.decor-slots .h3, .decor-card .h3 { font-size: 15px; margin: 0; }
+@media (max-width: 719.98px) {
+  .decor-themes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .decor-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* the Pet page's one preview on a phone: about a quarter of the screen while pinned (council 30 Nov); a tap: full width */
+@media (max-width: 719.98px) {
+  .pet-page .editor-preview { --cap: max(56px, calc(25vh - 84px)); }
+  .pet-page .editor-preview .seg button small { display: inline; margin-left: 2px; }   /* the room sizes on one line */
+  /* a band of page under it: nothing scrolling beneath peeks out (no sliver of a tile or a button), and what you scroll
+     to stops below it */
+  .pet-page .editor-preview .card { box-shadow: 0 12px 0 0 var(--page); }
+  .pet-page .editor-form button, .pet-page .editor-form input, .pet-page .editor-form select, .pet-page .editor-form label, .pet-page .editor-form summary,
+  .pet-page .editor-form a, .pet-page .decor-slot { scroll-margin: calc(25vh + 80px) 0 100px; }
+  .pet-page .editor-preview .led-canvas { cursor: zoom-in; }
+  .pet-page .editor-preview.enlarged { --cap: 100vw; }
+  .pet-page .editor-preview.enlarged .led-canvas { cursor: zoom-out; }
+}

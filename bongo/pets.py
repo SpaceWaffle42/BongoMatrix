@@ -1,12 +1,17 @@
 """The Matrix's pet: one animal and one name, shared by everything that shows it.
 
-    "pet": {"kind": "cat", "name": "Mochi", "coat": "shorthair.ginger_tabby", "collar": "red", "dress_up": true}
+    "pet": {"kind": "cat", "name": "Mochi", "coat": "shorthair.ginger_tabby", "collar": "red", "dress_up": true,
+            "decor": {"cat": {"bed": "basket", "wallpaper": "dots"}, "hamster": {"post": "none"}}}
 
 The Pet module, the Wander overlay and (soon) the Pet clock all draw this pet; there is no way
 to give them different ones. ``kind`` is an art set in resources/pet (``<kind>.json`` beside
 ``<kind>.webp.b64``), so adding an animal is adding its art. ``coat`` is one of the colourings
 listed in ``<kind>.json`` ("shape.colour" ids; left out, the kind's default). The name is drawn in the pet's
 tiny 3x5 font (name tag, speech banners), so it keeps to the characters that font has.
+
+``decor`` is what furnishes each animal's own home (the Pet module's Decor card; council 24 Nov: each pet keeps its
+own), by kind and then slot: bed, bowl, toy, post, wallpaper, floor, hideout. A slot left out is that animal's own
+home's piece; the options each animal has are in ``resources/pet/decor/decor.json`` (decor_options).
 
 The animals are all our own art (tools/build_house_pets.py) and ship with every build.
 
@@ -54,6 +59,7 @@ class Pet:
     coat: str = ""  # "" = the kind's default coat
     collar: str = ""  # "" = no collar
     dress_up: bool = True  # seasonal outfits
+    decor: tuple = ()  # this kind's home furnishings that aren't its own home's: ((slot, option), ...), sorted
 
 
 @lru_cache(maxsize=len(ORDER) + 16)   # every kind, with room to grow
@@ -159,15 +165,17 @@ def of(config: dict) -> Pet:
     name = name.strip() if isinstance(name, str) and NAME.fullmatch(name.strip()) else default_name(kind)
     coat = rule.get("coat") if rule.get("coat") in coats(kind) else ""
     collar = rule.get("collar") if rule.get("collar") in collars(kind) else ""
-    return Pet(kind=kind, name=name, coat=coat, collar=collar, dress_up=rule.get("dress_up", True) is not False)
+    decor = rule.get("decor") if isinstance(rule.get("decor"), dict) else {}
+    return Pet(kind=kind, name=name, coat=coat, collar=collar, dress_up=rule.get("dress_up", True) is not False,
+               decor=decor_of(kind, decor.get(kind)))
 
 
 def problems(rule) -> list[str]:
     """Readable problems with the ``pet`` section of the config."""
     if rule is None:
         return []
-    if not isinstance(rule, dict) or set(rule) - {"kind", "name", "coat", "collar", "dress_up"}:
-        return ["pet: must be an object with kind, name, coat, collar and dress_up"]
+    if not isinstance(rule, dict) or set(rule) - {"kind", "name", "coat", "collar", "dress_up", "decor"}:
+        return ["pet: must be an object with kind, name, coat, collar, dress_up and decor"]
     out = []
     if rule.get("kind", Pet.kind) not in kinds():
         out.append(f"pet.kind: one of {', '.join(kinds())}")
@@ -180,7 +188,114 @@ def problems(rule) -> list[str]:
     name = rule.get("name", Pet.name)
     if not isinstance(name, str) or not NAME.fullmatch(name.strip()):
         out.append("pet.name: 1 to 12 letters, digits, spaces or ' . ! ? -")
+    return out + decor_problems(rule.get("decor"))
+
+
+# -- decor: each animal's own home, furnished (the Pet module's Decor card) --------------------------------------
+DECOR_SLOTS = ("bed", "bowl", "toy", "post", "wallpaper", "floor", "hideout")
+DECOR_RENAMED = {"wall": "wallpaper"}   # (the mock-up's name for it)
+
+
+@lru_cache(maxsize=1)
+def decor_index() -> dict:
+    """resources/pet/decor/decor.json, read once (the Pet module's decor.py draws from it too); {} without it."""
+    try:
+        return json.loads(art_file("decor/decor.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def decor_options(kind: str) -> dict:
+    """{slot: [option, ...]} this animal can have (its own home's piece first: its default). A slot it hasn't got
+    isn't there (the flamingo has only a water dish)."""
+    slots = decor_index().get("kinds", {}).get(kind, {}).get("slots", {})
+    return {s: list(slots[s]) for s in DECOR_SLOTS if s in slots}
+
+
+def decor_default(kind: str) -> dict:
+    """Its own home: {slot: option}."""
+    return {s: ids[0] for s, ids in decor_options(kind).items()}
+
+
+def decor_choice(kind: str, decor: tuple | dict = ()) -> dict:
+    """Every slot this animal has, as chosen (``decor``: Pet.decor or a saved {slot: option}); what isn't chosen, or
+    can't be (an option it doesn't have), is its own home's piece."""
+    chosen = dict(decor) if isinstance(decor, (dict, tuple, list)) else {}
+    options = decor_options(kind)
+    return {s: chosen[s] if chosen.get(s) in ids else ids[0] for s, ids in options.items()}
+
+
+def decor_of(kind: str, saved) -> tuple:
+    """Pet.decor from a saved {slot: option}: only what differs from its own home, sorted (so a pet in its own home
+    is the same Pet as one saved with no decor at all). Bad entries are left out, never an error."""
+    if not isinstance(saved, dict):
+        return ()
+    default = decor_default(kind)
+    full = decor_choice(kind, {DECOR_RENAMED.get(k, k): v for k, v in saved.items() if isinstance(k, str)})
+    return tuple(sorted((s, v) for s, v in full.items() if v != default.get(s)))
+
+
+def decor_theme(kind: str, theme: str) -> dict:
+    """A theme for this animal: each slot it has set to the theme's piece where it has that piece, else its own
+    home's (council D5; Classic is its own home)."""
+    want = decor_index().get("themes", {}).get(theme, {})
+    return {s: want[s] if want.get(s) in ids else ids[0] for s, ids in decor_options(kind).items()}
+
+
+def decor_problems(decor) -> list[str]:
+    """Readable problems with ``pet.decor`` ({kind: {slot: option}}), as a save is checked."""
+    if decor is None:
+        return []
+    if not isinstance(decor, dict):
+        return ["pet.decor: an object of animals, each with its slots (bed, bowl, toy...)"]
+    out = []
+    for kind, slots in decor.items():
+        if kind not in kinds():
+            out.append(f"pet.decor.{kind}: not an animal here ({', '.join(kinds())})")
+        elif not isinstance(slots, dict):
+            out.append(f"pet.decor.{kind}: an object of slots, e.g. {{\"bed\": \"basket\"}}")
+        else:
+            options = decor_options(kind)
+            for slot, option in slots.items():
+                slot = DECOR_RENAMED.get(slot, slot)   # (an old name: migrate_decor renames it)
+                if slot not in options:
+                    out.append(f"pet.decor.{kind}.{slot}: the {title(kind).lower()} has "
+                               f"{', '.join(options) or 'nothing to furnish'}")
+                elif option not in options[slot]:
+                    out.append(f"pet.decor.{kind}.{slot}: one of {', '.join(options[slot])}")
     return out
+
+
+def migrate_decor(config: dict) -> list[str]:
+    """At config load: ``pet.decor`` made something a save would take. A slot under its old name ("wall") gets its
+    new one, and what can't be used (an animal or slot this Matrix hasn't got, an option that animal hasn't: an
+    older or newer Matrix's) is dropped, so that slot is its own home's piece again. Running it again changes
+    nothing; missing decor is each pet's own home."""
+    rule = config.get("pet")
+    if not isinstance(rule, dict) or "decor" not in rule:
+        return []
+    decor, notes = rule["decor"], []
+    if not isinstance(decor, dict):
+        config["pet"] = {k: v for k, v in rule.items() if k != "decor"}
+        return ["pet.decor: unreadable, so every pet is back in its own home"]
+    fixed = {}
+    for kind, slots in decor.items():
+        if kind not in kinds() or not isinstance(slots, dict):
+            notes.append(f"pet.decor.{kind}: dropped ({'no such animal here' if kind not in kinds() else 'not an object of slots'})")
+            continue
+        options, keep = decor_options(kind), {}
+        for slot, option in slots.items():
+            new = DECOR_RENAMED.get(slot, slot)
+            if new in options and option in options[new]:
+                keep[new] = option
+            else:
+                notes.append(f"pet.decor.{kind}.{slot}: {option!r} dropped (its own home's piece instead)")
+        if keep:
+            fixed[kind] = keep
+    if fixed != decor:
+        config["pet"] = {**rule, "decor": fixed} if fixed else {k: v for k, v in rule.items() if k != "decor"}
+        notes = notes or ["pet.decor: slot names brought up to date"]
+    return notes
 
 
 def adopt(config: dict) -> list[str]:

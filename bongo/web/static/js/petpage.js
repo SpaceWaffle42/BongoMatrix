@@ -1,10 +1,12 @@
 // The Pet page (/modules/pet): the Matrix's one pet. Animal, colour, name and outfits (saved with this page's own
 // Save, never with Apply to Matrix), every screen that shows it, and a preview at the panel's real size.
-// Pet needs, Decor and Playdates have their place here but are not built yet: they can't be pressed.
+// Decor (petdecor.js) furnishes its home, shown in the same preview. Pet needs and Playdates have their place here but
+// are not built yet: they can't be pressed.
 import { get } from './api.js';
 import { h, icon, humanize, reducedMotion, store } from './ui.js';
 import { FrameLoop } from './led.js';
 import { petPicker, effectivePet } from './petpicker.js';
+import { decorCard } from './petdecor.js';
 import { S, go, href, moduleById, styleOf, onLeave, saveConfig, path } from './app.js';
 
 const savedPet = () => ({ kind: 'cat', ...(S.config.pet || {}) });
@@ -47,13 +49,6 @@ function comingSoon() {
         h('div', { class: 'need-bars' }, ...bar('Food', 70), ...bar('Play', 45), ...bar('Clean', 80), ...bar('Sleep', 60)),
         h('div', { class: 'row gap-s wrap' }, dead('btn', 'Feed'), dead('btn', 'Play'), dead('btn', 'Brush')),
         h('p', { class: 'tiny muted flush' }, 'The bars and buttons will appear when the switch is on.')]),
-    soonCard('Decor', 'Coming soon',
-      "You will be able to choose what furnishes your pet's rooms. It will show in the preview, in the room size picked there.", [
-        h('div', { class: 'slot-grid' }, ...['Bed', 'Bowl', 'Toy', 'Post', 'Wallpaper', 'Floor'].map((n) => h('div', { class: 'slot' }, n)),
-          h('div', { class: 'slot' }, 'Hideout', h('small', null, 'optional'))),
-        h('div', { class: 'field-col' }, 'Theme', h('div', { class: 'chip-grid' },
-          ...['Classic', 'Cosy', 'Modern', 'Garden', 'Reset'].map((n, k) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(!k), disabled: true, tabindex: -1 }, n)))),
-        h('div', { class: 'row gap-s wrap' }, dead('btn', 'Show on the Matrix'), h('span', { class: 'tiny muted' }, 'for 30 seconds'))]),
     soonCard('Playdates', 'Coming soon',
       "Pets from the other Matrixes in your household will be able to visit yours, by invite only.", [
         deadSwitch('Accept household invites automatically'),
@@ -72,7 +67,8 @@ export async function render(view) {
 
   const heading = h('h2', { class: 'h2' }, 'Your pet');
   const edited = h('span', { class: 'pill-warn', hidden: true }, 'Not saved yet');
-  const picker = petPicker(S.config.pet, kinds, () => { paintDirty(); preview.refresh?.(); paintRoom(); });
+  let decor = null;   // the Decor card (below): its picks are drawn in this page's one preview
+  const picker = petPicker(S.config.pet, kinds, () => { paintDirty(); decor?.setKind(picker.read().pet.kind); preview.refresh?.(); paintRoom(); });
   const save = h('button', { type: 'button', class: 'btn primary' }, 'Save');
   const sameAsSaved = () => {
     const { pet } = picker.read(), was = effectivePet(savedPet(), kinds);   // (what the Matrix really has, as it works it out)
@@ -84,24 +80,26 @@ export async function render(view) {
     const { pet, error } = picker.read();
     if (error) { picker.nameProblem(error); picker.focusName(); return; }
     save.disabled = true;
-    const ok = await saveConfig({ pet }, 'Pet');
+    const kept = S.config.pet?.decor;   // (the Decor card's: each pet's own home, kept whichever pet this is)
+    const ok = await saveConfig({ pet: { ...pet, ...(kept ? { decor: kept } : {}) } }, 'Pet');
     save.disabled = false;
     if (ok) { leaving.hidden = true; paintDirty(); paintNames(); }
   };
   const leaving = h('div', { class: 'note leave-ask', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'leave-ask-text', hidden: true });
   const yours = h('section', { class: 'card stack', 'aria-label': 'Your pet' },
     h('div', { class: 'row between wrap gap-s' }, heading, edited), ...picker.nodes, leaving, h('div', { class: 'row end' }, save));
-  // Going to another page (Edit, the crumbs, the menu) with the pet picked but not saved asks first, in the page
+  // Going to another page (Edit, the crumbs, the menu) with the pet or its decor picked but not saved asks first, in the page
   let okToLeave = false, trigger = null, stay = null, leave = null;
   const closeAsk = (back) => { leaving.hidden = true; if (back) trigger?.focus(); };
   const ask = (ev) => {
     const link = ev.target.closest?.('a[data-route], a.crumb');
-    if (!link || okToLeave || edited.hidden || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const pet = !edited.hidden, furnished = !!decor?.dirty();   // the pet picked, or the decor, not saved
+    if (!link || okToLeave || !(pet || furnished) || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     ev.preventDefault(); ev.stopPropagation();
     trigger = link;
     stay = h('button', { type: 'button', class: 'btn small-btn', onclick: () => closeAsk(true) }, 'Stay');
     leave = h('button', { type: 'button', class: 'btn small-btn', onclick: () => { okToLeave = true; closeAsk(false); link.click(); } }, 'Leave without saving');
-    leaving.replaceChildren(icon('info'), h('span', { class: 'grow', id: 'leave-ask-text' }, "You picked a pet but haven't saved it. Leave without saving?"), h('span', { class: 'row gap-s' }, stay, leave));
+    leaving.replaceChildren(icon('info'), h('span', { class: 'grow', id: 'leave-ask-text' }, `${pet && furnished ? "You picked a pet and changed its decor" : pet ? 'You picked a pet' : 'You changed the decor'} but haven't saved it. Leave without saving?`), h('span', { class: 'row gap-s' }, stay, leave));
     leaving.hidden = false;
     leaving.scrollIntoView({ block: 'center' });
     stay.focus({ preventScroll: true });
@@ -167,7 +165,8 @@ export async function render(view) {
   let known = false;   // the Matrix's list of animals has arrived (or can't)
   const preview = new FrameLoop(canvas, {
     interval: reducedMotion() ? Infinity : 120,
-    path: () => previewUrl({ module: 'pet', style: 'life', settings: { place: roomNow()?.place || 'house' } }, picker.read().pet),
+    path: () => previewUrl({ module: 'pet', style: 'life', settings: { place: roomNow()?.place || 'house' } },
+      { ...picker.read().pet, ...(decor ? { decor: decor.decor() } : {}) }),   // (with the decor as picked, unsaved too)
     led: () => ({ panel }),
     // one frame that fails is nothing to see: the last good one stays and the loop tries again; only a run of them is said
     onError: (x) => { fails = x ? fails + 1 : 0; err.hidden = fails < 3 || x?.status === 401; err.textContent = fails >= 3 ? `Preview failed: ${x.message}` : ''; },
@@ -176,7 +175,7 @@ export async function render(view) {
   function paintRoom() {
     const sizes = offered(), now = roomNow();
     seg.replaceChildren(...sizes.map((r) => h('button', { type: 'button', 'aria-pressed': String(r === now), onclick: () => { room = r.size; store.set('petRoom', room); paintRoom(); preview.refresh(); } },
-      r.label, h('small', null, `${r.width}×${r.height}`))));
+      r.label, ' ', h('small', null, `${r.width}×${r.height}`))));
     seg.hidden = !sizes.length;
     if (!now) { roomNote.textContent = ''; return; }
     const smaller = now.width < panel.width || now.height < panel.height, bigger = now.width > panel.width || now.height > panel.height;
@@ -191,6 +190,37 @@ export async function render(view) {
       seg, roomNote,
       h('p', { class: 'muted tiny flush preview-why' }, "Drawn by the Matrix itself, with the pet you've picked, before you save.")));
 
+  // -- decor: picked on its card, shown here. A pick shows the pet's own home (Small), where all of it is. On a desk a tap on a
+  // piece in the picture changes it; on a phone the pinned picture is small (council 30 Nov) and a tap makes it big, a
+  // tap again or scrolling on makes it small again.
+  decor = decorCard({ kind: () => picker.read().pet.kind,
+    changed: (picked) => {
+      if (picked && roomNow()?.place !== 'house' && offered().some((r) => r.place === 'house')) {
+        room = offered().find((r) => r.place === 'house').size; store.set('petRoom', room); paintRoom();
+      }
+      preview.refresh();
+    } });
+  const phone = () => matchMedia('(max-width: 719.98px)').matches;
+  let bigAt = null;   // where the page was scrolled to when the picture was made big
+  const enlarge = (on) => {
+    aside.classList.toggle('enlarged', on);
+    canvas.setAttribute('aria-expanded', String(on));
+    bigAt = on ? window.scrollY : null;
+    requestAnimationFrame(() => preview.redraw());
+  };
+  canvas.setAttribute('tabindex', '0');
+  canvas.setAttribute('aria-expanded', 'false');
+  canvas.addEventListener('click', (ev) => {
+    if (phone()) { enlarge(bigAt === null); return; }
+    if (roomNow()?.place !== 'house' || panel.width !== 64 || panel.height !== 32) return;   // (the home fills a 64x32 panel exactly)
+    const r = canvas.getBoundingClientRect();
+    decor.cycleAt((ev.clientX - r.left) / r.width * 64, (ev.clientY - r.top) / r.height * 32);
+  });
+  canvas.addEventListener('keydown', (ev) => { if (phone() && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); enlarge(bigAt === null); } });
+  const shrink = () => { if (bigAt !== null && Math.abs(window.scrollY - bigAt) > 40) enlarge(false); };
+  window.addEventListener('scroll', shrink, { passive: true });
+  onLeave(() => window.removeEventListener('scroll', shrink));
+
   // -- the page ---------------------------------------------------------------------------------------------
   const crumbs = h('div', { class: 'row gap-s wrap' },
     h('a', { href: href('/settings'), 'data-route': '/settings', class: 'crumb' }, icon('left'), 'Settings'),
@@ -202,7 +232,7 @@ export async function render(view) {
   view.append(h('div', { class: 'editor-head' }, crumbs, comeBack),
     h('p', { class: 'muted flush', style: 'margin:-8px 0 16px' }, 'One pet per Matrix. Everything here is shared by every Pet screen, the Pet clock and the Wander overlay. Each part saves with its own Save button.'),
     h('div', { class: 'editor-grid' },
-      h('div', { class: 'editor-form stack' }, yours, h('div', null, whereDesk, wherePhone), ...comingSoon()),
+      h('div', { class: 'editor-form stack' }, yours, h('div', null, whereDesk, wherePhone), decor, ...comingSoon()),
       aside));
   paintNames(); paintRoom(); paintDirty();
   get('/api/pets').then((r) => { if (r.kinds?.length) { kinds = r.kinds; picker.setKinds(kinds); paintRoom(); paintNames(); } })

@@ -207,6 +207,14 @@ class PanelPreview:
         self._tell(ended)
         return out
 
+    def holding(self, token: str) -> bool:
+        """Whether the hold ``token`` still stands (``ended`` says why not)."""
+        with self._lock:
+            ended = self._expire()
+            on = bool(token) and self._hold is not None and self._hold.token == token
+        self._tell(ended)
+        return on
+
     def ended(self, token: str) -> tuple[str, str]:
         """Why the hold ``token`` ended, as (reason, the words for it)."""
         with self._lock:
