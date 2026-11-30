@@ -945,6 +945,32 @@ function bringToTop(card) {
   onLeave(stop);
 }
 
+/** Update automatically when it starts (on unless switched off): the new version is downloaded while the Matrix keeps
+ *  playing, then goes in shortly after a start, or in the sleep hours. If it won't start, the old one comes back. */
+function autoBox(info, refresh) {
+  const on = info.auto !== false;
+  const sw = toggle(on, 'Update automatically when it starts', async (next) => {
+    const ok = await saveConfig({ auto_update: next }, 'Automatic updates');
+    if (ok) refresh(true); else sw.setAttribute('aria-pressed', String(!next));
+  });
+  sw.dataset.key = 'auto';
+  sw.setAttribute('aria-describedby', 'auto-update-hint');
+  const to = info.staged ? (info.staged.to ? `v${info.staged.to}` : 'The new version') : null;
+  const line = !on ? null
+    : info.offline ? 'Offline mode: automatic update skipped.'
+    : info.staged ? `Downloaded ${to}. It installs ${info.sleeps ? 'tonight in your sleep hours, or' : ''} at the next restart.`
+    : null;
+  const step = (head, text) => h('li', null, h('span', { class: 'strong' }, head), ` ${text}`);
+  return h('div', { class: 'stack-s' }, sw,
+    h('p', { class: 'muted tiny flush', id: 'auto-update-hint' }, 'On by default. Uses the update source and branch below, and does nothing while the Matrix is in offline mode.'),
+    line ? h('p', { class: 'small flush muted', 'aria-live': 'polite' }, line) : null,
+    h('ol', { class: 'muted tiny flush', style: 'padding-left:1.2em' },
+      step('Download, while it keeps running.', 'The new version is fetched into the Matrix\'s own files. Nothing that is running changes.'),
+      step('Check it.', 'It must be complete before anything changes. A bad or partial download is thrown away.'),
+      step('Install.', 'A few minutes after a start, or in your sleep hours, the new files go in and the Matrix restarts. If the power is cut meanwhile, it finishes or goes back on the next start.'),
+      step('Roll back if needed.', 'If the new version doesn\'t start, the Matrix goes back to the old one by itself, and a version that failed is not tried again by itself.')));
+}
+
 function updateCard() {
   const card = h('section', { class: 'card stack', 'aria-label': 'Software' }, h('h2', { class: 'h2' }, 'Software'),
     h('p', { class: 'muted small flush' }, 'Loading…'));
@@ -1043,6 +1069,7 @@ function updateCard() {
           shortDate(v?.date) ? ` · ${shortDate(v.date)}` : '',   // (the commit's own day, as the hub shows it)
           typeof v?.short === 'string' && v.short ? h('span', { class: 'muted tiny' }, ` (${v.short})`) : null)),
       stLine,
+      autoBox(info, refresh),
       h('div', { class: 'row gap-s wrap' }, check, pull), result,
       sourceBox()].filter(Boolean));  // no status line until the first update
     if (focusNext) { focusNext = false; check.focus({ preventScroll: true }); }   // (not left on nothing when the question goes)

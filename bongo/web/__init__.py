@@ -1569,9 +1569,16 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def update_info():
         config = load()
         url, branch = update.source(config)
+        try:
+            from bongo.schedule import Schedule
+            sleeps = Schedule.from_config(config).sleeps
+        except Exception:   # (a config that can't say: no sleep hours claimed)
+            sleeps = False
         return jsonify(version=update.version(), label=version_label(branch), url=url, branch=branch, status=update.status(data_dir),
                        default_url=update.DEFAULT_URL, default_branch=update.DEFAULT_BRANCH,
-                       known=update.known(config, data_dir))   # the last look's answer: nobody is asked here
+                       known=update.known(config, data_dir),   # the last look's answer: nobody is asked here
+                       auto=update.wanted(config), staged=update.staged(data_dir), offline=update.by_choice_offline(config),
+                       sleeps=sleeps)
 
     @app.post("/api/update/check")
     def update_check():

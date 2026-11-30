@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import signal
 import subprocess
@@ -51,6 +52,8 @@ LOOK_TIMEOUT = 30          # for the update source to say what its newest commit
 CHECK_FIRST = 300          # the display looks for a new version this long after it starts...
 CHECK_EVERY = 24 * 3600    # ...then once a day (nothing installs by itself)
 CHECK_RETRY = (15 * 60, 3600, 6 * 3600)   # after a look that failed: again this soon, then 6-hourly until one works
+AUTO_SPREAD = 30 * 60      # automatic updates: each Matrix waits a random time up to this long first, so a house full of them doesn't restart at once
+QUIET_POLL = 10 * 60       # a downloaded update waits for the sleep hours: looked at this often
 VERSION_SECONDS = 60       # how long ``running_version`` trusts what git said (the hub asks every few seconds)
 
 log = logging.getLogger("bongo.update")
@@ -235,14 +238,16 @@ def signed_out(url: str) -> list[str]:
     return out
 
 
-def _git(*args, repo: Path = REPO, timeout: float = GIT_TIMEOUT, hide: tuple = (), options: list | None = None) -> str:
+def _git(*args, repo: Path = REPO, timeout: float = GIT_TIMEOUT, hide: tuple = (), options: list | None = None,
+         git_dir: Path | None = None) -> str:
     """Run git here. ``hide``: the update address and branch, when the command names them (for ``_scrub``).
-    ``options``: more ``-c`` settings for this one command (``signed_out``)."""
+    ``options``: more ``-c`` settings for this one command (``signed_out``). ``git_dir``: work in that (bare)
+    repository instead of the checkout's own."""
     # Both services run as root but the checkout belongs to the Pi's user, and git refuses to work in
     # someone else's repository ("dubious ownership") unless told that this one folder is trusted.
     try:
-        code, out, err = _run(["git", "-c", f"safe.directory={Path(repo).resolve()}", *(options or []), "-C", str(repo), *args],
-                              timeout)
+        code, out, err = _run(["git", "-c", f"safe.directory={Path(repo).resolve()}", *(options or []), "-C", str(repo),
+                               *(["--git-dir", str(git_dir)] if git_dir else []), *args], timeout)
     except subprocess.TimeoutExpired:   # (never passed on: its text is the whole command line)
         raise GitError(f"the update source didn't answer in {timeout:g} seconds" if args[0] in REMOTE
                        else f"git {args[0]} didn't finish in {timeout:g} seconds") from None
@@ -382,34 +387,186 @@ def look(config: dict, data: Path = None, repo: Path = REPO) -> bool | None:
     return newest != here["commit"]
 
 
+# -- automatic updates (Settings > Software > Update automatically when it starts; on unless switched off) --
+def wanted(config: dict) -> bool:
+    return not isinstance(config, dict) or config.get("auto_update") is not False
+
+
+def by_choice_offline(config: dict) -> bool:
+    """Offline mode is on (and allowed: it has joined Wi-Fi once): nothing automatic goes to the network."""
+    return isinstance(config, dict) and config.get("offline_mode") is True and config.get("wifi_once") is True
+
+
+def staged_path(data: Path = None) -> Path:
+    return (data or DATA) / "update-staged.json"
+
+
+def staged(data: Path = None) -> dict | None:
+    """The downloaded update waiting to go in: ``commit`` and, when known, the version it is going from and to."""
+    try:
+        said = json.loads(staged_path(data).read_text())
+    except Exception:
+        return None
+    ok = isinstance(said, dict) and isinstance(said.get("commit"), str) and re.fullmatch(r"[0-9a-f]{40}", said["commit"])
+    return said if ok else None
+
+
+def _version_in(commit: str, repo: Path, git_dir: Path | None = None) -> str | None:
+    """The public version number a commit carries (``__version__`` in bongo/__init__.py), or None."""
+    try:
+        text = _git("show", f"{commit}:bongo/__init__.py", repo=repo, timeout=20, git_dir=git_dir)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return None
+    found = re.search(r'^__version__\s*=\s*"([0-9][0-9A-Za-z.+-]{0,20})"', text, re.M)
+    return found.group(1) if found else None
+
+
+def failed_path(data: Path = None) -> Path:
+    return (data or DATA) / "update-failed.json"
+
+
+def tried(newest: str, data: Path = None) -> bool:
+    """This very version was tried and wouldn't start: it is never installed by itself again (a newer one is).
+    Kept in a file of its own: the status file is rewritten by every later update, look or press."""
+    try:
+        return json.loads(failed_path(data).read_text()).get("commit") == newest
+    except Exception:
+        last = status(data) or {}   # (nothing kept yet: what the last try said)
+        return last.get("state") in ("rolled_back", "failed") and last.get("failed") == newest
+
+
+def _staging(data: Path = None) -> Path:
+    """The downloaded update lives in a bare repository of its own under data/: the display can write nowhere else
+    (deploy/bongo-matrix.service), and the running files are never touched."""
+    return (data or DATA) / "staging.git"
+
+
+def _forget_staged(data: Path = None) -> None:
+    staged_path(data).unlink(missing_ok=True)
+
+
+def _remember_failed(commit: str, data: Path = None) -> None:
+    try:
+        _write(failed_path(data), {"commit": commit, "at": _now()})
+        _forget_staged(data)
+    except OSError as error:   # (a note: never a reason for the rollback to fail)
+        log.info("couldn't note the failed version: %s", logged(error))
+
+
+def stage(url: str, branch: str, newest: str, data: Path = None, repo: Path = REPO) -> str:
+    """Download ``newest`` into the staging repository (the running files are not touched) and check it is all
+    there. Returns the commit actually fetched (the source may have moved on since the look)."""
+    git = _staging(data)
+    held = staged(data)
+    if held and held["commit"] == newest and git.is_dir():
+        try:
+            _git("cat-file", "-e", f"{newest}^{{commit}}", repo=repo, timeout=20, git_dir=git)
+            return newest
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass   # not all there (a cut download): fetched again
+    if not git.is_dir():
+        _git("init", "--bare", "--quiet", str(git), repo=repo, timeout=30)
+    _git("fetch", "--quiet", "--", url, f"refs/heads/{branch}", repo=repo, hide=(url, branch), options=signed_out(url),
+         git_dir=git)
+    got = _git("rev-parse", "FETCH_HEAD", repo=repo, git_dir=git)
+    _git("cat-file", "-e", f"{got}^{{commit}}", repo=repo, timeout=20, git_dir=git)
+    _git("cat-file", "-e", f"{got}:bongo/__init__.py", repo=repo, timeout=20, git_dir=git)   # a tree that isn't this program: refused
+    _git("update-ref", "refs/heads/staged", got, repo=repo, timeout=20, git_dir=git)   # (a name the updater can fetch it by)
+    here = version(repo)
+    _write(staged_path(data), {"commit": got, "from": _version_in(here["commit"], repo) if here else None,
+                               "to": _version_in(got, repo, git), "at": _now()})
+    return got
+
+
+def staged_commit(data: Path = None, repo: Path = REPO) -> str | None:
+    """For the updater: bring the downloaded update into the checkout from the staging repository (a local copy:
+    no network), and say which commit it is. None: nothing staged, or it isn't all there."""
+    held = staged(data)
+    if not held or not _staging(data).is_dir():
+        return None
+    try:
+        _git("fetch", "--quiet", "--", str(_staging(data)), "refs/heads/staged", repo=repo)
+        got = _git("rev-parse", "FETCH_HEAD", repo=repo)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        log.info("the downloaded update can't be used: %s", logged(error))
+        return None
+    return got if got == held["commit"] else None
+
+
+def automatic(config: dict, data: Path = None, repo: Path = REPO, quiet=None, boot: bool = False) -> str | None:
+    """After a look found a new version: download it, and ask for it to go in at the start (``boot``) or while
+    ``quiet()`` says it is a quiet moment (the sleep hours). None: nothing to do (switched off, offline, nothing
+    new, already under way, or this version was tried before and didn't start); ``"staged"``: downloaded, waiting
+    for the sleep hours; ``"waiting"``: downloaded, waiting for the next start (no sleep hours); ``"asked"``: the
+    updater was asked to install it."""
+    if not wanted(config) or by_choice_offline(config) or os.environ.get("BONGO_OFFLINE") or busy(data):
+        return None
+    seen = known(config, data, repo)
+    newest = seen["latest"]
+    if not seen["available"] or not newest or tried(newest, data):
+        return None
+    url, branch = source(config)
+    newest = stage(url, branch, newest, data, repo)
+    if tried(newest, data) or newest == (version(repo) or {}).get("commit"):
+        return None
+    asleep = quiet() if quiet is not None else None   # None: no sleep hours, so it waits for the next start
+    if boot or asleep:
+        ask("auto", data)
+        return "asked"
+    return "staged" if asleep is False else "waiting"
+
+
 def keep_checking(load_config, data: Path = None, stop: threading.Event | None = None, repo: Path = REPO,
-                  first: float = CHECK_FIRST, every: float = CHECK_EVERY, retry: tuple = CHECK_RETRY) -> threading.Thread:
-    """Look for a new version a few minutes after start-up, then once a day. Nothing is installed: the
-    Software card and the hub say one is ready. A look that fails (no network yet, the source is down) is tried
-    again sooner, after ``retry`` (the last of them over and over), until one works; a run of failures is
-    logged once, in plain words."""
+                  first: float = CHECK_FIRST, every: float = CHECK_EVERY, retry: tuple = CHECK_RETRY, quiet=None,
+                  spread: float = AUTO_SPREAD, rand=random.uniform) -> threading.Thread:
+    """Look for a new version a few minutes after start-up, then once a day. A look that fails (no network yet,
+    the source is down) is tried again sooner, after ``retry`` (the last of them over and over), until one
+    works; a run of failures is logged once, in plain words. Unless automatic updates are switched off the first
+    look waits a random time more (``spread``), then a new version is downloaded and installed (``automatic``):
+    at once after a start, or in the sleep hours (``quiet``) when it was found later. Otherwise nothing is
+    installed: the Software card and the hub say one is ready."""
     stop = stop or threading.Event()
 
     def run():
-        failures = 0
-        if stop.wait(first):
+        failures, boot = 0, True
+        try:
+            delay = first + (rand(0, spread) if wanted(load_config()) else 0)
+        except Exception:   # noqa: BLE001 - a config that can't be read: the look is the plain one
+            delay = first
+        if stop.wait(delay):
             return
         while True:
             wait = every
             if not os.environ.get("BONGO_OFFLINE"):
                 try:
+                    if by_choice_offline(load_config()):   # offline mode (Settings > Wi-Fi): no looking either
+                        if stop.wait(wait):
+                            return
+                        continue
                     found = look(load_config(), data, repo)
                     if found is None:
                         return           # not a git checkout: never anything to find
                     if found:
                         log.info("a new version is ready (Settings > Software)")
                     failures = 0
+                    config = load_config()
+                    if found and wanted(config):
+                        try:
+                            step = automatic(config, data, repo, quiet, boot)
+                        except Exception as error:  # noqa: BLE001 - the look worked; the download is tried again later
+                            log.info("couldn't download the update: %s", logged(error))
+                            step = "staged"
+                        if step == "asked":
+                            log.info("installing the new version (automatic updates)")
+                        elif step == "staged":
+                            wait = min(wait, QUIET_POLL)   # waiting for the sleep hours
                 except Exception as error:  # noqa: BLE001 - never stops the display
                     if not failures:
                         log.info("couldn't look for a new version: %s", logged(error))
                     if retry:
                         wait = min(every, retry[min(failures, len(retry) - 1)])
                     failures += 1
+            boot = False   # (only the first look counts as "at the start", whether or not it worked)
             if stop.wait(wait):
                 return
     thread = threading.Thread(target=run, name="update-check", daemon=True)
@@ -616,7 +773,13 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            if (status(data) or {}).get("state") in ("installing", "restarting"):
+                return {"state": "busy", "message": "An update is already running"}   # (its status is what a power cut resumes from)
             return report("busy", "An update is already running", data=data)
+        try:
+            by = json.loads(request_path(data).read_text()).get("by")
+        except Exception:
+            by = None
         request_path(data).unlink(missing_ok=True)
         head = old = _git("rev-parse", "HEAD", repo=repo)
         cut_short = unfinished(data)   # the last update never finished (power cut): pick it up, with its rollback
@@ -631,8 +794,10 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
                 report("fetching", f"Fetching {branch} from {shown(url)}", data=data, current=old)
             # (fetched by address, never through the checkout's own remote: a Matrix whose source changes needs nothing
             # moved, its old commit stays here for the rollback, and the remote's own address and sign-in are never used)
-            _git("fetch", "--quiet", "--", url, f"refs/heads/{branch}", repo=repo, hide=(url, branch), options=signed_out(url))
-            new = _git("rev-parse", "FETCH_HEAD", repo=repo)
+            new = staged_commit(data, repo) if by == "auto" else None   # (already downloaded: nothing to wait for)
+            if new is None:
+                _git("fetch", "--quiet", "--", url, f"refs/heads/{branch}", repo=repo, hide=(url, branch), options=signed_out(url))
+                new = _git("rev-parse", "FETCH_HEAD", repo=repo)
             _noted(new, url, branch, data)   # what the Software card and the hub then say is ready (or isn't)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             log.info("couldn't fetch the update: %s", logged(error))
@@ -648,11 +813,13 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             report("restarting", "Restarting the display", data=data, current=new, previous=old)
             restart()
             if health():
+                _forget_staged(data)
                 return report("updated", f"Updated to {new[:8]}", data=data, current=new, previous=old)
             reason = "the new version didn't start"
         except Exception as error:  # anything at all: put the old version back
             reason = why(error)
             log.info("the update to %s didn't go in: %s", new[:8], logged(error))
+        _remember_failed(new, data)   # (never tried again by itself)
         try:
             _git("reset", "--hard", "--quiet", old, repo=repo)
             stuck = None

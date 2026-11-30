@@ -166,7 +166,7 @@ def context_factory(config: dict):
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
-        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice"}
+        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice"}
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
@@ -473,6 +473,8 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
     for key in ("offline_mode", "offline_retry", "wifi_once"):   # Settings > Wi-Fi > Allow offline; joined Wi-Fi once
         if not isinstance(config.get(key, False), bool):
             problems.append(f"{key} must be true or false")
+    if not isinstance(config.get("auto_update", True), bool):
+        problems.append("auto_update: true or false")
     if not isinstance(config.get("power_notice", False), bool):
         problems.append("power_notice: true or false")
     problems += location_problems(config.get("location"))
