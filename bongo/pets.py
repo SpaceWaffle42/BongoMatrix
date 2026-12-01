@@ -36,7 +36,7 @@ BUILT_IN = Path(__file__).resolve().parents[1] / "resources" / "pet"
 # the dog's breeds, each its own kind (the Pet page shows them under Dog, after Biscuit)
 DOGS = ["jackrussell", "spaniel", "dachshund", "corgi", "frenchie", "pug", "shepherd", "cockapoo"]
 # the animals in the order the Pet page shows them
-ORDER = ["cat", "bunny", "dog", *DOGS, "hamster", "lizard", "flamingo", "sheep", "monster", "rock"]
+ORDER = ["cat", "bunny", "dog", *DOGS, "hamster", "lizard", "flamingo", "sheep", "monster", "alien", "rock"]
 
 
 def art_file(name: str) -> Path:
