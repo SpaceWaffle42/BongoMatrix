@@ -125,7 +125,7 @@ export function render(view) {
   const paintUp = () => { up.textContent = S.state?.uptime != null ? uptime(S.state.uptime) : '—'; };
   bus.addEventListener('state', paintUp);
   const refresh = setInterval(() => { if (!follow) return; paint(); }, 30000);
-  onLeave(() => { alive = false; clearTimeout(timer); clearInterval(refresh); bus.removeEventListener('state', paintUp); });
+  onLeave(() => { alive = false; clearTimeout(timer); clearTimeout(qTimer); clearInterval(refresh); bus.removeEventListener('state', paintUp); });
   paintUp();
   poll();
 }

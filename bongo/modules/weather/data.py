@@ -213,6 +213,24 @@ def _refresh(where: str, latitude: float, longitude: float, key: str) -> None:
             _in_flight.discard(where)
 
 
+_converted: dict[tuple, tuple] = {}   # (place, units, wind unit) -> (the reading it was made from, the reading in those units)
+
+
+def _in_units(where: str, reading: Reading, units: str, wind_unit: str) -> Reading:
+    """``converted``, worked out once for each fetched reading rather than on every frame (a forecast is 40 hours to copy)."""
+    key = (where, units, wind_unit)
+    with _lock:
+        hit = _converted.get(key)
+    if hit is not None and hit[0] is reading:
+        return hit[1]
+    out = converted(reading, units, wind_unit)
+    with _lock:
+        if len(_converted) >= 16:
+            _converted.clear()
+        _converted[key] = (reading, out)
+    return out
+
+
 def latest(settings: dict) -> Reading | None:
     """The weather for this screen's place, in its units (None: none yet, no key, or hours old)."""
     key = keys.get()
@@ -229,7 +247,7 @@ def latest(settings: dict) -> Reading | None:
                              daemon=True, name="weather").start()
     if reading is None or time.time() - reading.fetched > max(OLD_SECONDS, settings["refresh_minutes"] * 120):
         return None   # the network has been down for hours: yesterday's sunshine isn't shown as now
-    return converted(reading, settings["units"], settings["wind_unit"])
+    return _in_units(where, reading, settings["units"], settings["wind_unit"])
 
 
 def cached(latitude: float, longitude: float) -> Reading | None:

@@ -360,7 +360,7 @@ class Module:
     def _style(self, style: str | None, overlay: bool = False) -> type[Style]:
         kinds = self.overlays if overlay else self.styles
         name = style or next(iter(kinds), None)
-        if name not in kinds:
+        if not isinstance(name, str) or name not in kinds:   # (a hand-edited name can be a list, which can't be looked up)
             kind = "overlay" if overlay else "style"
             raise ValueError(f"{self.id}: no {kind} {name!r} (have {sorted(kinds)})")
         return kinds[name]

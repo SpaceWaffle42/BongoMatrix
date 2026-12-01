@@ -181,9 +181,16 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         logging.getLogger("bongo.web").exception("dashboard request failed: %s", request.path)
         return jsonify(error="Something went wrong on the Matrix; see Logs."), 500
 
+    tidy_failed = []
+
     def load():
         config = cfg.load(config_path)
-        cfg.tidy(config, modules, config_path)  # an older build's settings never block a save (and a stray secret leaves the file)
+        try:
+            cfg.tidy(config, modules, config_path)  # an older build's settings never block a save (and a stray secret leaves the file)
+        except Exception:   # (a setting tidy can't read must not make every request a 500: carry on with the config as it is)
+            if not tidy_failed:
+                tidy_failed.append(True)
+                logging.getLogger("bongo.web").exception("tidying the saved settings failed; using them as they are")
         return config
 
     # -- auth -----------------------------------------------------------------------------
@@ -1080,9 +1087,13 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             abort(400, "choose the module's .zip file")
         one_at_a_time()
         fd, tmp = tempfile.mkstemp(suffix=".zip", dir=addons.staging())
-        with os.fdopen(fd, "wb") as f:
-            shutil.copyfileobj(upload.stream, f)
-        job = addons.start(upload.filename, upload=Path(tmp), upload_name=upload.filename, builtin_ids=builtin_ids())
+        try:
+            with os.fdopen(fd, "wb") as f:
+                shutil.copyfileobj(upload.stream, f)
+            job = addons.start(upload.filename, upload=Path(tmp), upload_name=upload.filename, builtin_ids=builtin_ids())
+        except BaseException:   # (a full card part-way: the half-written .zip must not stay in the staging folder)
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return jsonify(job.public()), 202
 
     @app.post("/api/addons/<module_id>/update")
@@ -1107,12 +1118,6 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         one_at_a_time()
         return jsonify(addons.start(url, url=url, builtin_ids=builtin_ids(), update_of=module_id,
                                     folder=src.get("folder"), secret=secret).public()), 202
-
-    @app.post("/api/addons/updates")
-    def addons_check_updates():
-        """Look for updates now (the Matrix also looks once a day)."""
-        addons.check_updates()
-        return jsonify(addon_list())
 
     @app.get("/api/addons/check/<token>")
     def addons_job(token):
@@ -1271,7 +1276,12 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if not isinstance(base, dict):
                 return jsonify(problems=["_base: send an object"]), 422
             now = revisions(current)
-            changed = sorted(key for key in data if key in base and base[key] != now.get(key, "-"))
+
+            def same(key):   # the section already holds what this page sends: saving it replaces nothing of anyone's
+                if key in ("panel", "safe_area", "web") and isinstance(data[key], dict) and isinstance(current.get(key), dict):
+                    return {**current[key], **data[key]} == current[key]
+                return data[key] == current.get(key)
+            changed = sorted(key for key in data if key in base and base[key] != now.get(key, "-") and not same(key))
             if changed:
                 return jsonify(error="Changed on another device since this page loaded: " + ", ".join(changed),
                                conflict=changed, revisions=now), 409
@@ -1314,6 +1324,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if load() != current:
                 return None
             cfg.save(merged, config_path)
+            marks = revisions(load())   # (under the lock: a save landing next can't put its marks in this answer)
         logging.getLogger("bongo.config").info("config saved by %s",
                                                (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"))
         live.apply_config()
@@ -1322,7 +1333,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if addons.is_imported(modules.get(module_id)):   # switched off: an imported module stops running at all
                 from bongo.sandbox import remote
                 remote.stop(module_id)
-        return jsonify(ok=True, restart_needed=restart_needed(merged), revisions=revisions(load()))
+        return jsonify(ok=True, restart_needed=restart_needed(merged), revisions=marks)
 
     # -- back up and restore (bongo/backup.py; Settings > Back up and restore) --------------------------
     @app.get("/api/backup")
@@ -1380,6 +1391,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if refused:
                 return refused
             cfg.save(backup_onto(plan), config_path)   # only what a backup replaces: the rest of the file as it was
+            marks = revisions(load())
         who = (pairing.check(request.cookies.get(COOKIE)) or {}).get("name")
         logging.getLogger("bongo.backup").info("backup of %s restored by %s: %d screens", plan.review["name"] or "a Matrix",
                                                who, plan.review["screens"])
@@ -1387,7 +1399,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             logging.getLogger("bongo.backup").info("restore: %s", note)
         live.apply_config()
         # the marks change, so a page left open elsewhere is asked before its old copy replaces any of this
-        return jsonify(ok=True, restart_needed=restart_needed(plan.config), revisions=revisions(load()), **plan.review)
+        return jsonify(ok=True, restart_needed=restart_needed(plan.config), revisions=marks, **plan.review)
 
     @lru_cache(maxsize=12)
     def preview_style(module, style, settings_json, width, height, pet, home_json="null", zone=None, calendar_json="null",

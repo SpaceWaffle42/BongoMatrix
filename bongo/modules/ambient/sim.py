@@ -55,6 +55,9 @@ class Sim(Style):
             self.done = 1
         else:
             due = int((now - self.started).total_seconds() * self.rate * float(self.settings["speed"])) + 1
+            if due < self.done:   # the clock was set back: count again from now (the picture would stand still until it caught up)
+                self.started, self.done = now, 0
+                due = 1
             if due - self.done > MAX_CATCH_UP:
                 self.done = due - MAX_CATCH_UP
             while self.done < due:

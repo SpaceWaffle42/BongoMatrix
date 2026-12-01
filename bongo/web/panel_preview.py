@@ -19,7 +19,7 @@ import logging
 from flask import jsonify, request
 
 from bongo import fonts as font_tools
-from bongo import addons, config as cfg
+from bongo import addons, config as cfg, standins
 from bongo.panelpreview import Ended, Held, NotYours, Stuck
 
 log = logging.getLogger("bongo.web")
@@ -44,6 +44,9 @@ def register(app, *, modules, live, pairing, load, cookie, fonts=None) -> None:
         if not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index <= MOST_INDEX):
             return None, (jsonify(problems=[f"index: the screen's place in the playlist, a whole number from 0 to {MOST_INDEX}"]), 422)
         where = f"playlist[{index}]"
+        config = load()
+        # a secret saved with the screen reaches the page as a stand-in (bongo/standins.py): drawn with the real one, as a save keeps it
+        entry = standins.unmask({"playlist": [entry]}, config, modules)["playlist"][0]
         problems = cfg.entry_problems(where, entry, modules)
         if problems:
             return None, (jsonify(problems=problems), 422)
@@ -52,7 +55,6 @@ def register(app, *, modules, live, pairing, load, cookie, fonts=None) -> None:
         module = modules[entry["module"]]
         if module.id == "splash":   # (the player swaps a Splash file in for it, as bongo/player.py says: its own style is a stand-in)
             return None, (jsonify(error="A Splash screen plays the files picked in Settings > Splash: it has no draft to preview."), 409)
-        config = load()
         imported = addons.is_imported(module)
         if imported and module.id in cfg.modules_off(config):
             return None, (jsonify(error="That module is switched off, so it can't be previewed."), 409)   # (off: its code doesn't run at all)

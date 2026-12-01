@@ -170,6 +170,7 @@ KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist",
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
+RGB_SEQUENCES = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")   # the orders the LED driver knows (its led_rgb_sequence)
 PANEL = {"rows": (8, 128), "cols": (8, 256), "gpio_slowdown": (0, 5), "brightness": (1, 100), "limit_refresh": (0, 1000),
          "chain_length": (1, 8), "parallel": (1, 3)}
 ENTRY_KEYS = {"module", "style", "seconds", "settings", "enabled", "times"}
@@ -181,6 +182,25 @@ def module_id(value) -> bool:
     """Whether ``value`` can be a module's id at all: the screens kept for a module that isn't installed are only
     ever ones whose name could be one (never a path, a dunder, an essay or HTML)."""
     return isinstance(value, str) and MODULE_ID.fullmatch(value) is not None and not value.startswith("_")
+
+
+def _installed(modules, name) -> bool:
+    """Whether ``name`` is a module this Matrix has. A hand-edited config can hold anything as a module's name, a list
+    or an object included, and those can't even be looked up."""
+    return isinstance(name, str) and name in modules
+
+
+def _module(modules, entry):
+    """The module a playlist or overlay entry names (None: not an entry, or no module by that name)."""
+    name = entry.get("module") if isinstance(entry, dict) else None
+    return modules.get(name) if isinstance(name, str) else None
+
+
+def _plain(entry: dict) -> bool:
+    """Whether the module and style an entry names are text (or no style): anything else is for validate() to report."""
+    return isinstance(entry.get("module"), str) and isinstance(entry.get("style"), (str, type(None)))
+
+
 MOST_TIMES = 4   # times of day one playlist entry may have (Timing > When it plays)
 _CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
@@ -198,8 +218,9 @@ def _entry(where: str, raw, modules: dict[str, Module]) -> list[str]:
         return [f"{where}: unknown keys {sorted(unknown)}"]
     # a screen kept for a module this Matrix doesn't have (restored from a backup made where an add-on was
     # installed, bongo/backup.py): fine while it's switched off, as it is then never played
-    parked = raw.get("module") not in modules and raw.get("enabled") is False and module_id(raw.get("module"))
-    if raw.get("module") not in modules and not parked:
+    known = _installed(modules, raw.get("module"))
+    parked = not known and raw.get("enabled") is False and module_id(raw.get("module"))
+    if not known and not parked:
         return [f"{where}: unknown module {raw.get('module')!r}"]
     if "seconds" in raw and not _number(raw["seconds"], 1, 3600):
         return [f"{where}: seconds must be a number from 1 to 3600"]
@@ -293,6 +314,25 @@ def location_problems(home) -> list[str]:
     return []
 
 
+_complained: set = set()   # (step, error) already logged: tidy runs on every dashboard request, so say each once
+
+
+def _guarded(what: str, step, *args) -> list[str]:
+    """One whole-config step of ``tidy``, run so that a hand edit it didn't foresee (a list where text goes) is logged and
+    skipped: the other steps still run, and the config can still be read and put right in the dashboard. Each distinct
+    failure is logged once, not on every request."""
+    try:
+        return step(*args)
+    except Exception as error:  # noqa: BLE001 - whatever is in the file
+        key = (what, type(error).__name__, str(error)[:200])
+        if key not in _complained:
+            if len(_complained) >= 32:
+                _complained.clear()
+            _complained.add(key)
+            log.exception("config: %s couldn't make sense of this config; skipped", what)
+        return []
+
+
 def _listed(config: dict, key: str) -> list:
     """The playlist or overlays as a list; a hand-edited ``true`` or ``5`` is left for validate() to report."""
     value = config.get(key)
@@ -308,7 +348,7 @@ def _adopt_location(config: dict, modules: dict[str, Module]) -> list[str]:
     screens = []
     for key in ("playlist", "overlays"):
         for entry in _listed(config, key):
-            module = modules.get(entry.get("module")) if isinstance(entry, dict) else None
+            module = _module(modules, entry)
             if module and module.places and isinstance(entry.get("settings", {}), dict) \
                     and not entry.get("settings", {}).get("own_location"):
                 name, (lat, lon) = next(iter(module.places.items()))
@@ -340,7 +380,7 @@ def scrub_secrets(path: Path, modules: dict[str, Module]) -> None:
         found = False
         for key in ("playlist", "overlays"):
             for entry in _listed(data, key):
-                module = modules.get(entry.get("module")) if isinstance(entry, dict) else None
+                module = _module(modules, entry)
                 settings = entry.get("settings") if module and isinstance(entry.get("settings"), dict) else {}
                 for name in [n for n in settings if n in module.secrets] if module else []:
                     del settings[name]
@@ -370,22 +410,21 @@ def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> 
                 and not any(isinstance(e, dict) and e.get("module") == "splash" for e in playlist):
             playlist.insert(0, {"module": "splash", "enabled": True})
             notes.append("splash: now a playlist item; added one at the top of the playlist")
-    from bongo import update   # (Python's own library only)
     for screen in ("splash", "sleep"):
-        notes += _screen_files(config.get(screen), screen)
+        notes += _guarded(f"{screen} files", _screen_files, config.get(screen), screen)
     if all(isinstance(config.get(key) or [], list) for key in ("playlist", "overlays")):   # (else validate() says so)
-        notes += pets.adopt(config)  # before the Pet entries lose their own name
-    notes += pets.migrate(config)    # the old pack's cat and bunny are gone: ours instead
-    notes += pets.migrate_decor(config)   # the pets' decor: old slot names, and what this Matrix can't show, go
+        notes += _guarded("pet adoption", pets.adopt, config)  # before the Pet entries lose their own name
+    notes += _guarded("pet migration", pets.migrate, config)    # the old pack's cat and bunny are gone: ours instead
+    notes += _guarded("pet decor", pets.migrate_decor, config)   # the pets' decor: old slot names, and what this Matrix can't show, go
     off = config.get("modules_off")
-    if isinstance(off, list) and any(m not in modules for m in off):   # a module that's no longer installed
-        config["modules_off"] = [m for m in off if m in modules]
-        notes.append(f"modules_off: forgot {sorted(set(off) - set(modules))} (not installed)")
-    notes += _adopt_location(config, modules)
+    if isinstance(off, list) and not all(_installed(modules, m) for m in off):   # a module that's no longer installed
+        config["modules_off"] = [m for m in off if _installed(modules, m)]
+        notes.append(f"modules_off: forgot {sorted({m for m in off if isinstance(m, str) and m not in modules})} (not installed)")
+    notes += _guarded("location", _adopt_location, config, modules)
     for key in ("playlist", "overlays"):  # entries of a module that moved into another one (or of a style it dropped)
         for i, entry in enumerate(_listed(config, key)):
-            if not isinstance(entry, dict) or (entry.get("module") in modules and (key == "overlays" or entry.get("style")
-                                                                                     in modules[entry["module"]].styles)):
+            if not isinstance(entry, dict) or not _plain(entry) or (entry["module"] in modules and (key == "overlays" or entry.get("style")
+                                                                                                      in modules[entry["module"]].styles)):
                 continue
             for module in list(modules.values()):
                 styles = module.renames.get(entry.get("module"))
@@ -396,12 +435,12 @@ def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> 
                     break
     for key in ("playlist", "overlays"):
         for i, entry in enumerate(_listed(config, key)):
-            if not isinstance(entry, dict) or entry.get("module") not in modules or not isinstance(entry.get("settings"), dict):
+            if not isinstance(entry, dict) or not _plain(entry) or entry["module"] not in modules or not isinstance(entry.get("settings"), dict):
                 continue
             module, overlay = modules[entry["module"]], key == "overlays"
             kinds = module.overlays if overlay else module.styles
-            style = entry.get("style")
-            if style is not None and style not in kinds:
+            style = entry.get("overlay") if overlay else entry.get("style")   # (an overlay is named by "overlay")
+            if style is not None and (not isinstance(style, str) or style not in kinds):
                 continue  # validate() reports it; nothing safe to guess
             cls = module._style(style, overlay)
             known = {**module.defaults, **cls.defaults}
@@ -497,7 +536,7 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
                 if not isinstance(value, str):
                     problems.append("panel.hardware_mapping: must be text")
             elif key == "rgb_sequence":
-                if value not in ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR"):
+                if value not in RGB_SEQUENCES:
                     problems.append("panel.rgb_sequence: one of RGB, RBG, GRB, GBR, BRG, BGR")
             elif key not in PANEL:
                 problems.append(f"panel: unknown setting {key!r}")
@@ -513,7 +552,7 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
         entries = []
     for i, raw in enumerate(entries):
         problems += _entry(f"playlist[{i}]", raw, modules)
-    if sum(isinstance(e, dict) and e.get("module") not in modules for e in entries) > MOST_PARKED:
+    if sum(isinstance(e, dict) and not _installed(modules, e.get("module")) for e in entries) > MOST_PARKED:
         problems.append(f"playlist: at most {MOST_PARKED} screens of modules this Matrix doesn't have: remove some, "
                         "or import their modules first")
     layout = config.get("settings_layout")   # Settings > Rearrange: which card goes where (the dashboard fills in the rest)
@@ -553,7 +592,7 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
         if not isinstance(raw, dict) or set(raw) - OVERLAY_KEYS:
             problems.append(f"{where}: must be an object with {sorted(OVERLAY_KEYS)}")
             continue
-        module = modules.get(raw.get("module"))
+        module = _module(modules, raw)
         if module is None:
             problems.append(f"{where}: unknown module {raw.get('module')!r}")
             continue

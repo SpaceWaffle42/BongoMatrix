@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -49,6 +50,7 @@ def tall(font, ch: str, height_scale: int = 2) -> Image.Image:
     return g.resize((g.width, g.height * height_scale), Image.NEAREST)
 
 
+@functools.lru_cache(maxsize=128)
 def ink_box(font, text: str):
     """(left, top, right, bottom) of ``text`` drawn at x 0 on baseline 30 (bottom exclusive)."""
     m = Image.new("L", (font.width(text) + 4, 40))

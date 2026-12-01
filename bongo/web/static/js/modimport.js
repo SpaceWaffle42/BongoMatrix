@@ -42,10 +42,12 @@ export function importBox(done) {
   onLeave(stop);
   // the tab closed or reloaded partway through: the import (and any modules still to review) is cancelled, so the
   // Matrix frees their space now rather than in an hour (best effort: the page is going)
-  window.addEventListener('pagehide', () => {
+  const leaving = () => {
     const left = [job, ...(queue ? queue.jobs.slice(queue.at + 1) : [])].filter((j) => j?.token && !saving);
     for (const j of left) fetch(`/api/addons/check/${j.token}`, { method: 'DELETE', keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-  });
+  };
+  window.addEventListener('pagehide', leaving);
+  onLeave(() => window.removeEventListener('pagehide', leaving));   // (else every visit to Settings leaves one behind, with the whole panel it closes over)
 
   // a link that isn't GitHub: what it is and its warnings (/api/addons/source), the tick, and an access token
   let place = null;   // { url, said, token: '' } for the link in the box
@@ -456,5 +458,12 @@ export function paintStatus(el, status) {
 
 /** The imported modules (/api/addons), once per page. */
 let cache = null;
-export const addons = (fresh = false) => (cache && !fresh ? cache : (cache = get('/api/addons').catch(() => ({ modules: [], enforced: true }))));
+export const addons = (fresh = false) => {
+  if (cache && !fresh) return cache;
+  const mine = cache = get('/api/addons').catch(() => {
+    if (cache === mine) cache = null;   // (a failed look isn't kept: the next ask goes to the Matrix again)
+    return { modules: [], enforced: true };
+  });
+  return mine;
+};
 export const forget = () => { cache = null; };

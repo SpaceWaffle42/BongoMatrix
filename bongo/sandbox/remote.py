@@ -40,6 +40,7 @@ class Busy(ChildError):
     """Another screen of the same module (a preview being set up, say) has its child just now: nothing is wrong."""
 
 
+CREATE_LOCK_WAIT = 1.0  # s a screen's start waits for its child's lock; busy longer, the screen finishes
 FRAME_LOCK_WAIT = 0.25  # s a frame waits for its child; busy longer, the screen keeps its last frame
 STAY_QUIET = 5.0        # s without a frame of its own (its child busy with another screen) before a screen that said
                         # it was live (Style.stay) is no longer kept on the panel for it
@@ -143,7 +144,7 @@ class Child:
 
     def _log(self, proc):
         """What the module prints, a line at a time (long lines cut, and not too many)."""
-        fd, buf, window, count = proc.stderr.fileno(), b"", time.monotonic(), 0
+        fd, buf, window, count, skipping = proc.stderr.fileno(), b"", time.monotonic(), 0, False
         while True:
             try:
                 part = os.read(fd, 4096)
@@ -154,15 +155,20 @@ class Child:
             buf += part
             lines = buf.split(b"\n")
             buf = lines.pop()
-            if len(buf) > 500:                    # a line with no end: keep only its start
-                lines.append(buf[:500])
-                buf = b""
+            if skipping:                          # the rest of a line already cut: dropped up to its end
+                if lines:
+                    lines, skipping = lines[1:], False
+                else:
+                    buf = b""
+            if len(buf) > 8192:                   # a line with no end: its start (secrets hidden before it is cut)
+                lines.append(buf)
+                buf, skipping = b"", True
             for line in lines:
                 if time.monotonic() - window > 10:
                     window, count = time.monotonic(), 0
                 count += 1
                 if count <= MOST_LINES:
-                    log.info("[%s] %s", self.spec["id"], self._said(line[:500].decode("utf-8", "replace").rstrip()))
+                    log.info("[%s] %s", self.spec["id"], self._said(line.decode("utf-8", "replace").rstrip())[:500])
                 elif count == MOST_LINES + 1:
                     log.info("[%s] (more output skipped)", self.spec["id"])
 
@@ -233,7 +239,7 @@ class Child:
             proc.kill()
         except OSError:
             pass
-        jail.kill_user(self.spec["uid"])
+        _kill_own(self)
         try:
             proc.wait(2.0)
         except Exception:  # noqa: BLE001 - it's been killed; the kernel tidies up
@@ -280,7 +286,7 @@ def _watch(c: Child):
                     continue
                 kept = jail.disk_of(w.spec["data"], MOST_DISK)
                 if kept > MOST_DISK:
-                    w.error = f"kept too much on the SD card (over {MOST_DISK >> 20} MB): its data folder was emptied"
+                    w.error = f"kept too much on the SD card (over {MOST_DISK >> 20} MB, or more than {jail.MOST_ENTRIES} files): its data folder was emptied"
                     log.warning("module %s stopped: %s", w.spec["id"], w.error)
                     w.crashes.append(time.monotonic())
                     with w.lock:
@@ -298,12 +304,21 @@ def _watch(c: Child):
                             proc.kill()
                         except OSError:
                             pass
-                    jail.kill_user(w.spec["uid"])
+                    _kill_own(w)
     threading.Thread(target=run, daemon=True, name="module-memory").start()
 
 
 CHILDREN: dict[str, Child] = {}
 _children_lock = threading.Lock()
+
+
+def _kill_own(c: Child) -> None:
+    """End what runs as ``c``'s user, unless a newer child of the same module has taken that user over (an old
+    child that is being stopped late must not kill it: its own process has been killed already)."""
+    newer = CHILDREN.get(c.spec["id"])
+    if newer is not None and newer is not c and newer.spec.get("uid") == c.spec["uid"]:
+        return
+    jail.kill_user(c.spec["uid"])
 
 
 def child(spec: dict) -> Child:
@@ -358,7 +373,7 @@ class RemoteStyle(Style):
         if not self.ctx.preview:
             self.child.on_panel = True
         try:
-            header = self.child.call({"op": "create", "style": self.style_name, "settings": self.settings, "ctx": self.info}, CREATE_WAIT)
+            header = self.child.call({"op": "create", "style": self.style_name, "settings": self.settings, "ctx": self.info}, CREATE_WAIT, lock_wait=CREATE_LOCK_WAIT)
             self.handle, self.generation = header["h"], self.child.generation
             weakref.finalize(self, self.child.close, self.handle, self.generation)
         except ChildError as error:

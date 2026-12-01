@@ -340,7 +340,7 @@ function colourOrderBox() {
       await post('/api/panel/colour-test', { on: true });
       if (!timer) timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000);
       toast('Showing red, green and blue bars on the panel.', 'success', 3000);
-    } catch (error) { fail(error); }
+    } catch (error) { fail("Couldn't show the colour bars")(error); }
     preview.disabled = false;
   };
   preview.onclick = show;
@@ -542,11 +542,14 @@ function restartBox() {
   const ask = h('div', { class: 'stack-s', role: 'group', 'aria-label': 'Confirm restart', hidden: true });
   const status = h('p', { class: 'small flush muted', 'aria-live': 'polite' });
   const pick = h('div', { class: 'row gap-s wrap' });
+  let away = false;   // Settings was left: no reload under whatever is being edited on the next page
+  onLeave(() => { away = true; });
   // after a restart: wait until it has gone (or long enough), then reload as soon as it answers again
   const comeBack = (what, quiet) => {
     const t0 = Date.now(), gone = what === 'display' ? 5000 : 20000;
     let wentAway = false;
     const tick = async () => {
+      if (away) return;
       if (Date.now() - t0 > 180000) {
         status.className = 'small flush danger';
         status.textContent = "Still not back. Check it's switched on and on the Wi-Fi, then reload this page.";
@@ -797,9 +800,10 @@ function calendarsCard() {
         h('label', { class: 'row gap-s small', for: busyBox.id }, busyBox, h('span', null, 'Show private events as Busy')),
         h('div', { class: 'row end' }, add)));
   };
-  let poll = null;
-  onLeave(() => clearTimeout(poll));
+  let poll = null, away = false;
+  onLeave(() => { away = true; clearTimeout(poll); });
   const show = (s) => {
+    if (away) return;   // (an answer that arrives after the page was left must not start the polling again)
     last = s;
     clearTimeout(poll);
     if (s.calendars?.some((c) => c.waiting)) poll = setTimeout(() => get('/api/calendars').then(show).catch(() => {}), 3000);   // until the checks finish
@@ -987,20 +991,21 @@ function autoBox(info, refresh) {
 function updateCard() {
   const card = h('section', { class: 'card stack', 'aria-label': 'Software' }, h('h2', { class: 'h2' }, 'Software'),
     h('p', { class: 'muted small flush' }, 'Loading…'));
-  let info = null, poll = null;
+  let info = null, poll = null, away = false;
   // Opened by the hub's Update… link (/settings#update): the page goes straight to this card, and if a new version
   // is ready the card asks to confirm it (deeplink.js). Not now, or starting the update, ends that
   let asked = deeplink.asked(location.hash, DEMO), arrived = false;
   let focusNext = false;   // the question has just gone (Not now, Update now): focus moves to the card's first button
   const stopPoll = () => { clearTimeout(poll); poll = null; };
-  onLeave(stopPoll);
+  onLeave(() => { away = true; stopPoll(); });
 
   const when = (iso) => { try { return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso; } };
   // "A new version is ready (9f8e7d6c)": only the short id of the newest commit is known without downloading it
   const ready8 = (sha) => h('span', { class: 'muted tiny' }, ` (${String(sha).slice(0, 8)})`);
   async function refresh(quiet) {
     try { info = await get('/api/update'); }
-    catch (err) { if (!quiet) card.replaceChildren(card.firstChild, h('p', { class: 'danger small' }, `Couldn't read the version: ${err.message}`)); return; }
+    catch (err) { if (!quiet && !away) card.replaceChildren(card.firstChild, h('p', { class: 'danger small' }, `Couldn't read the version: ${err.message}`)); return; }
+    if (away) return;   // (the page was left while this was on its way: no polling from a card nobody sees)
     paint();
     if (asked && !arrived) { arrived = true; bringToTop(card); }
     const st = info.status?.state;

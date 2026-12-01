@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from bongo import durable
 
@@ -70,6 +70,8 @@ def nmcli(*args: str, timeout: float = 40) -> str:
         out = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"nmcli {args[0]} timed out") from None
+    except OSError as error:   # nmcli itself can't be run: the same kind of failure as any other, not a crash of the caller's thread
+        raise RuntimeError(f"nmcli {args[0]} couldn't run ({error.strerror or type(error).__name__})") from None
     if out.returncode != 0:
         raise RuntimeError((out.stderr or out.stdout).strip() or f"nmcli {args[0]} failed")
     return out.stdout
@@ -119,7 +121,6 @@ class Status:
     hotspot: dict | None = None        # {"ssid", "password"} while setup is open
     note: str = ""
     bands: tuple = ("2.4",)            # what the Wi-Fi chip can do ("5" too on a Pi 3B+/4/5)
-    history: list = field(default_factory=list)
 
     error: str = ""                    # why the last join from the setup page failed
     joining: str | None = None         # the network it's trying while state is "joining"
@@ -230,6 +231,14 @@ def plain_reason(error: str) -> str:
     return "the network wouldn't let it join"
 
 
+def _differs(target, rule: str) -> bool:
+    """Whether ``target`` needs writing: it isn't there, says something else, or isn't text any more."""
+    try:
+        return not target.exists() or target.read_text() != rule
+    except ValueError:   # (UnicodeDecodeError: a damaged file is rewritten, never a reason to fail to start)
+        return True
+
+
 def captive_rule(path: str = CAPTIVE) -> bool:
     """Every name looked up on the setup hotspot answers with the Matrix (phones then show the setup page)."""
     rule = f"# Bongo Matrix: while setup is open, every name answers with the Matrix\naddress=/#/{SETUP_ADDRESS}\n"
@@ -238,7 +247,7 @@ def captive_rule(path: str = CAPTIVE) -> bool:
         target = Path(path)
         if not target.parent.is_dir():
             return False
-        if not target.exists() or target.read_text() != rule:
+        if _differs(target, rule):
             durable.write_text(target, rule)
         return True
     except OSError:
@@ -257,7 +266,7 @@ def wifi_awake(path: str = AWAKE, run=subprocess.run, device: str = "wlan0") -> 
         target = Path(path)
         if not target.parent.is_dir():
             return False
-        if not target.exists() or target.read_text() != rule:
+        if _differs(target, rule):
             durable.write_text(target, rule)    # (NetworkManager reads it when it next joins a network)
     except OSError:
         return False
@@ -418,8 +427,10 @@ class Manager:
     def link(self) -> tuple[bool, str | None, bool]:
         """(online, Wi-Fi name, wired) from the devices' states."""
         online, ssid, wired = False, None, False
+        found = []
         for dev, kind, state in self.devices():
             if kind == "wifi":
+                found.append(dev)
                 self.wifi = self.wifi or dev
             if state != "connected":
                 continue
@@ -429,6 +440,8 @@ class Manager:
                 active = [n for n in self.scan(rescan=False) if n.active]   # (every 5 s: never a scan)
                 if active and active[0].ssid:
                     online, ssid = True, active[0].ssid
+        if found and self.wifi not in found:   # the adapter it first saw was unplugged (a USB one): use one that is here
+            self.wifi = found[0]
         return online, ssid, wired
 
     def bands(self, device: str | None = None) -> tuple:
@@ -812,7 +825,6 @@ class Manager:
         if state == "connected":
             self.status.error = ""   # on a network now: an earlier "couldn't join" no longer applies
         if self.status.state != state:
-            self.status.history = (self.status.history + [(round(self.clock()), state, note)])[-20:]
             self.status.state, self.status.since = state, self.clock()
         self.status.note = note
 

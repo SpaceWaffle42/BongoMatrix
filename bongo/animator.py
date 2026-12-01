@@ -238,7 +238,15 @@ def save_preview(data: bytes, area=None, report: dict | None = None) -> str:
                 data = encode_gif(pictures, loop="loop" in im.info, report=report)
     path = media.UPLOADED / ".animator" / "preview.gif"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".preview-", suffix=".tmp")   # (whole, then renamed: a reader never sees half)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     return PREVIEW
 
 

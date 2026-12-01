@@ -781,7 +781,6 @@
   // so the playlist starts from a dark panel.
   const BC = 21, BR = 10, BY0 = 1;
   const ease = (u) => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); };
-  const fadeOut = (i, n, k = 8) => Math.min(1, Math.max(0, (n - 2 - i) / k));   // 1, then down to 0 over the last frames (the last is black)
   // one block with its top-left at pixel (x, y): a 3 x 3 face with the darker spot in the middle; `hot` 0..1 whitens it
   const blk = (f, x, y, key, a = 1, hot = 0) => {
     if (a <= 0.02) return;

@@ -9,7 +9,6 @@
   --amber: #FFB547; --amber-hover: #FFCB7A; --ink: #1A1300; --amber-bg: #2A2114; --amber-card: #1C1810;
   --danger: #FF8A92; --danger-bg: #2A1517; --danger-line: #5A2A2E;
   --warn: #FACC15; --info: #9FC2FF; --ok: #4ADE80;
-  --r-s: 0; --r-m: 0; --r-l: 0;  /* sharp corners everywhere */
   --ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", "Liberation Sans", Arial, sans-serif;
   --head-font: var(--ui);
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
@@ -397,9 +396,6 @@ body.drag-active { user-select: none; -webkit-user-select: none; }
 .key { width: 14px; height: 10px; border-radius: 0; }
 .key-hidden { background: rgba(255, 70, 85, .55); }
 .key-safe { border: 2px dashed var(--amber); margin-left: 10px; }
-.entry-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 auto; min-width: 0; }
-.entry-picker select { flex: 1 1 140px; width: auto; }
-.sleep-item { padding: 10px; border-radius: 0; background: var(--page); border: 1px solid var(--line); }
 .devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .device { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 0; background: var(--page); border: 1px solid var(--line); }
 .device.picked { border-color: var(--amber); background: var(--amber-card); }
@@ -609,7 +605,7 @@ body.drag-active { user-select: none; -webkit-user-select: none; }
 .place-option:hover, .place-option[aria-selected="true"] { background: var(--amber-card); }
 .place-option[aria-selected="true"] .strong { color: var(--amber-hover); }
 
-.fade-box { border: 1px solid var(--line); padding: 8px 10px 6px; background: var(--panel-2, transparent); }
+.fade-box { border: 1px solid var(--line); padding: 8px 10px 6px; background: transparent; }
 .fade-graph { display: block; width: 100%; height: 72px; }
 .fade-line { fill: none; stroke: var(--amber, #ffb547); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .fade-mid { stroke: var(--line); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
@@ -725,17 +721,11 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .soon-body { pointer-events: none; display: flex; flex-direction: column; gap: 12px; }
 /* the controls are dimmed and dashed; the words on them are not: they stay readable (at least 3:1) */
 .soon-body .switch-track, .soon-body .need-bar { opacity: .6; }
-.soon-body .slot { border-style: dashed; color: var(--muted); }
 .soon-body .switch { opacity: 1; color: var(--muted); }
 .soon-body button:disabled { opacity: 1; color: var(--muted); border-style: dashed; }
 .need-bars { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; font-size: 13px; color: var(--soft); }
 .need-bar { height: 8px; background: var(--well); border: 1px solid var(--line-2); }
 .need-bar > span { display: block; height: 100%; background: var(--muted); }
-.slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
-.slot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 64px; padding: 6px; border: 1px solid var(--line-2); background: var(--page); color: var(--soft); font-size: 13px; }
-.slot small { color: var(--muted); font-size: 11px; }
-.visit-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
-.visit-row:first-child { border-top: 0; }
 
 /* Settings > Modules: the button to a module's own page */
 .module-page { align-items: center; margin-top: 4px; }
@@ -760,7 +750,7 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .when-tag.not-now { background: #1E2228; border-color: #3A3F47; color: var(--text); }
 .pl-card.later .led-frame { opacity: .6; }   /* lighter than switched off, and the tag itself never dims */
 .pl-card.later .pl-text .strong { color: var(--soft); }
-.hatch, .share-seg.later, .swatch.later { background-image: repeating-linear-gradient(135deg, var(--page) 0 3px, transparent 3px 7px); }
+.share-seg.later, .swatch.later { background-image: repeating-linear-gradient(135deg, var(--page) 0 3px, transparent 3px 7px); }
 .share-seg.later { flex: 0 0 14px; }
 .gap-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 10px 12px; background: var(--amber-bg); border: 1px solid #6B5226; color: var(--amber-hover); font-size: 13px; }
 .gap-note .ico { flex: none; margin-top: 1px; }

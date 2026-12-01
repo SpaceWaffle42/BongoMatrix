@@ -181,8 +181,11 @@ def _check() -> None:
         track = parse(get_json(PLAYING, token), time.time()) if token else None
         art = None
         if track and track.art_url and track.art_url not in _now.get("art", {}):
-            with urllib.request.urlopen(track.art_url, timeout=10) as response:  # noqa: S310 (Spotify's image host)
-                art = Image.open(io.BytesIO(response.read())).convert("RGB").resize((64, 64), Image.LANCZOS)
+            try:
+                with urllib.request.urlopen(track.art_url, timeout=10) as response:  # noqa: S310 (Spotify's image host)
+                    art = Image.open(io.BytesIO(response.read())).convert("RGB").resize((64, 64), Image.LANCZOS)
+            except Exception as error:  # noqa: BLE001 - the cover host down, or a picture that won't open: the song still shows
+                log.debug("Spotify cover not loaded: %s", type(error).__name__)
         with _lock:
             _now.update(track=track, ok=time.time(), refused=False)
             if art is not None:

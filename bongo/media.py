@@ -26,6 +26,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 
@@ -273,6 +274,25 @@ def adopt_old_uploads(old: Path = OLD_UPLOADED) -> int:
     return moved
 
 
+_naming = threading.Lock()   # picking a free name and taking it: one upload at a time, so two never end up with one
+
+
+def sweep_partial_uploads(folder: Path | None = None) -> int:
+    """Delete the half-done uploads (``.upload-*``) that a power cut or a crash left in the uploads folder: a file is
+    written there first and only renamed into place when it is whole. Hidden from the library, nothing else would ever
+    remove them. Run at start-up, before any upload can be under way. Returns how many went."""
+    folder = folder or UPLOADED
+    removed = 0
+    for path in folder.glob(".upload-*") if folder.is_dir() else ():
+        try:
+            if path.is_file():
+                path.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def save_upload(filename: str, stream) -> str:
     """Check an uploaded file and keep it in uploaded/. Returns its setting name (``uploaded/x.gif``)."""
     name = clean_name(filename)
@@ -298,11 +318,12 @@ def save_upload(filename: str, stream) -> str:
             raise ValueError("the Matrix's SD card is nearly full, and it needs room to save settings and updates; "
                              "delete something first")
         check_file(Path(tmp))
-        target, n = UPLOADED / name, 2
-        while target.exists():  # never overwrite: cat.gif, cat-2.gif, ...
-            target, n = UPLOADED / f"{Path(name).stem}-{n}{suffix}", n + 1
         os.chmod(tmp, 0o644)
-        durable.replace(tmp, target)   # on the card whole before the upload is reported done
+        with _naming:
+            target, n = UPLOADED / name, 2
+            while target.exists():  # never overwrite: cat.gif, cat-2.gif, ...
+                target, n = UPLOADED / f"{Path(name).stem}-{n}{suffix}", n + 1
+            durable.replace(tmp, target)   # on the card whole before the upload is reported done
         return f"uploaded/{target.name}"
     finally:
         if os.path.exists(tmp):

@@ -864,10 +864,15 @@ async function api(method, path, body) {
   const init = { method, credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } };
   if (body instanceof FormData) { init.headers['X-Bongo-Upload'] = '1'; init.body = body; }
   else if (method !== 'GET') { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
+  // quick calls give up after 30 s; building the GIF and saving a whole drawing are slow on a Pi (5 minutes); an upload has no limit
+  const slow = (method === 'POST' && path === '/api/animator') || (method === 'PUT' && path.startsWith('/api/animator/projects/'));
+  const limit = slow ? 300000 : 30000;
+  if (!(body instanceof FormData)) init.signal = AbortSignal.timeout?.(limit);
+  const late = () => new Error(slow ? "The Matrix is taking very long (over 5 minutes). It may still be working: look in the library before trying again." : "The Matrix didn't answer in 30 seconds. Try again in a moment.");
   let res;
-  try { res = await fetch(path, init); } catch { throw new Error("Can't reach the Matrix. Is it switched on and on this network?"); }
+  try { res = await fetch(path, init); } catch (err) { throw err?.name === 'TimeoutError' ? late() : new Error("Can't reach the Matrix. Is it switched on and on this network?"); }
   let data = {};
-  try { data = await res.json(); } catch { /* no body */ }
+  try { data = await res.json(); } catch (err) { if (err?.name === 'TimeoutError' || err?.name === 'AbortError') throw late(); /* else no body */ }
   if (!res.ok) throw Object.assign(new Error(data.error || (res.status === 401 ? 'This browser is not paired with the Matrix' : `${res.status} error`)), { exists: data.exists });   // exists: a name that's taken (rename, duplicate)
   return data;
 }

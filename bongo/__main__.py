@@ -76,6 +76,23 @@ def _margins(text: str) -> dict:
     return dict(top=top, right=right, bottom=bottom, left=left)
 
 
+BIND_TRIES, BIND_WAIT = 5, 2.0   # the dashboard's port: tries, and seconds between them
+
+
+def _bind(host: str, port: int, app, make, sleep=time.sleep):
+    """The dashboard's server, bound to its port. A port that is busy for a moment (the last run's socket still closing after
+    a restart) is tried again; still busy after ``BIND_TRIES``, the failure ends the start-up as it always did: the display
+    needs its dashboard (the updater's health check asks it), and systemd starts the display again."""
+    for attempt in range(1, BIND_TRIES + 1):
+        try:
+            return make(host, port, app, threaded=True)
+        except (OSError, SystemExit) as error:   # (Werkzeug's make_server ends a failed bind with sys.exit(1), not OSError)
+            if attempt == BIND_TRIES:
+                raise
+            logging.warning("the dashboard's port %s is busy (%s); trying again in %g s", port, error, BIND_WAIT)
+            sleep(BIND_WAIT)
+
+
 def _start_dashboard(config, modules, live, config_path) -> None:
     """Serve the dashboard on a background thread; the player keeps the main thread."""
     import threading
@@ -132,7 +149,7 @@ def _start_dashboard(config, modules, live, config_path) -> None:
             logging.info("hub not started: %s", error)
     app = create_app(modules=modules, live=live, pairing=pairing, config_path=config_path, logs=logs,
                      network=network, hub=hub, started=started)
-    server = make_server(config["web"]["host"], port, app, threaded=True)
+    server = _bind(config["web"]["host"], port, app, make_server)
     threading.Thread(target=server.serve_forever, daemon=True, name="dashboard").start()
     logging.info("dashboard on http://%s:%s", config["web"]["host"], port)
     plain = (config["web"].get("port80", True) and port != 80
@@ -165,6 +182,16 @@ def notice_after_boot(live, wait: float = 300.0, sleep=time.sleep, clock=time.mo
 
 PLAYED = 50       # frames a config must show before a failure is no longer blamed on it (a few seconds)...
 PLAYED_FOR = 10.0  # ...or seconds it has been playing (a slow screen draws few frames)
+
+
+def tidy_config(config: dict, modules, path) -> list[str]:
+    """``cfg.tidy``, but a config it can't make sense of (a hand edit: a list where a name goes) is played as it is, with the
+    reason in the log: it is no reason for the display to stop, and the dashboard still shows the file to be put right."""
+    try:
+        return cfg.tidy(config, modules, path)
+    except Exception:  # noqa: BLE001 - whatever is in the file
+        logging.exception("old config: couldn't bring it up to date; using it as it is")
+        return []
 
 
 def keep_playing(config: dict, path, modules, live, play_config, wait: float = 10) -> None:
@@ -200,7 +227,7 @@ def keep_playing(config: dict, path, modules, live, play_config, wait: float = 1
         live.reload.clear()
         live.skip.clear()
         config = cfg.load(path)
-        cfg.tidy(config, modules, path)
+        tidy_config(config, modules, path)
         logging.info("config reloaded")
 
 
@@ -333,8 +360,6 @@ def main(argv=None) -> int:
             led_look(area.calibration(font)).save(args.out)
             print(f"wrote {args.out} ({area.width}x{area.height} visible)")
         else:
-            import time
-
             panel = _hardware(config)
             print(f"showing safe area {area.margins} ({area.width}x{area.height}); Ctrl-C to stop")
             try:
@@ -358,7 +383,7 @@ def main(argv=None) -> int:
 
     remove_old_pet_art()
     config = cfg.load(args.config)
-    for note in cfg.tidy(config, modules, args.config):
+    for note in tidy_config(config, modules, args.config):
         logging.warning("old config: %s", note)
     try:
         from bongo import media
@@ -378,6 +403,11 @@ def main(argv=None) -> int:
     from bongo.panel import panel_driver
     if driver := panel_driver():   # before the dashboard starts: its port being taken would be the message otherwise
         sys.exit(f"bongo: the panel is already being driven by pid {driver}; stop it first (sudo systemctl stop bongo-matrix)")
+    try:   # (only now: a second `bongo run` has exited above, and mustn't delete the temp file of an upload in the running one)
+        if swept := media.sweep_partial_uploads():
+            logging.info("removed %d half-done upload(s) left by a power cut", swept)
+    except OSError as error:
+        logging.warning("couldn't remove half-done uploads: %s", error)
     if config["web"]["enabled"]:
         _start_dashboard(config, modules, live, Path(args.config))
     panel = Fader(_hardware(config))  # day <-> night brightness glides instead of jumping

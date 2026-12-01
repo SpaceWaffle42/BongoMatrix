@@ -30,16 +30,22 @@ class Dial(Style):
         c = {k: _rgb(v) for k, v in self.settings.items() if isinstance(v, str) and v.startswith("#")}
         w, h = self.ctx.width, self.ctx.height
         size = min(H, h, w)                                  # the face is a square as tall as the safe area allows
-        img = Image.new("RGB", (H * S, H * S), c["background"])
-        d = ImageDraw.Draw(img)
         cx, cy, r = 64, 64, 54
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=c["face_colour"], width=4)
-        for k in range(12):
-            a = k / 12 * 2 * math.pi
-            ln = 12 if k % 3 == 0 else 6
-            d.line([cx + (r - 4) * math.sin(a), cy - (r - 4) * math.cos(a),
-                    cx + (r - 4 - ln) * math.sin(a), cy - (r - 4 - ln) * math.cos(a)],
-                   fill=c["tick_colour"], width=4 if k % 3 == 0 else 3)
+        key = (c["background"], c["face_colour"], c["tick_colour"])
+        kept = getattr(self, "_face", None)
+        if kept is None or kept[0] != key:             # (the ring and ticks don't change between frames: drawn once)
+            face = Image.new("RGB", (H * S, H * S), c["background"])
+            fd = ImageDraw.Draw(face)
+            fd.ellipse([cx - r, cy - r, cx + r, cy + r], outline=c["face_colour"], width=4)
+            for k in range(12):
+                a = k / 12 * 2 * math.pi
+                ln = 12 if k % 3 == 0 else 6
+                fd.line([cx + (r - 4) * math.sin(a), cy - (r - 4) * math.cos(a),
+                         cx + (r - 4 - ln) * math.sin(a), cy - (r - 4 - ln) * math.cos(a)],
+                        fill=c["tick_colour"], width=4 if k % 3 == 0 else 3)
+            kept = self._face = (key, face)
+        img = kept[1].copy()
+        d = ImageDraw.Draw(img)
         sec = now.second + now.microsecond / 1e6
         mins = now.minute + sec / 60
         hrs = now.hour % 12 + mins / 60
