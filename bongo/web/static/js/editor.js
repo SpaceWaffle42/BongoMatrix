@@ -754,6 +754,7 @@ export function placePicker(id, v, set, picked) {
   let results = [], active = -1, timer = 0, seq = 0;
   const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); active = -1; };
   const choose = (p) => {
+    clearTimeout(timer); seq++;   // (a search still on its way is old now: it must not open the list again)
     input.value = p.label; close();
     note.textContent = `Using ${p.label} (${p.latitude.toFixed(2)}, ${p.longitude.toFixed(2)})`;
     set(p.label); picked?.(p);
@@ -769,7 +770,7 @@ export function placePicker(id, v, set, picked) {
     input.setAttribute('aria-activedescendant', active >= 0 ? `${id}-opt-${active}` : '');
   };
   input.addEventListener('input', () => {
-    clearTimeout(timer);
+    clearTimeout(timer); seq++;   // (every keystroke makes a search still on its way old)
     const q = input.value.trim();
     note.textContent = q && q !== v ? (manual.hidden ? 'Pick a place from the list to use it.' : 'Then type where it is below and press Use these.')
       : (v ? `Using ${v}` : '');

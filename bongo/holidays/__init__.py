@@ -184,14 +184,6 @@ def label(rule_id: str) -> str:
         raise ValueError(f"unknown holiday: {rule_id!r}") from None
 
 
-def by_pack() -> dict[str, list[str]]:
-    """Holiday ids grouped by pack, in pack order and then the order of the year."""
-    out = {pack: [] for pack in PACKS}
-    for rule_id, h in RULES.items():
-        out[h.pack].append(rule_id)
-    return out
-
-
 def choice_groups() -> dict[str, str]:
     """id -> the heading a dashboard list groups it under: its pack, saying once when the pack's
     dates are approximate ("Islamic (dates approximate)") rather than on every holiday."""

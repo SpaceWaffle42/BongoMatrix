@@ -72,6 +72,6 @@ def date_in_year(spec: str, year: int) -> dt.date:
             day = dt.date(year, month, mday)
         else:
             raise ValueError
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:   # (an offset too big for a date is a bad spec too)
         raise ValueError(f"bad holiday spec: {spec!r}") from e
     return _substitute(day) if sub else day

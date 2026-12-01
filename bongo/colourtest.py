@@ -6,7 +6,6 @@ import time
 
 from PIL import Image, ImageDraw
 
-SEQUENCES = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")   # the orders the LED driver knows (its led_rgb_sequence)
 KEEPS = 90   # s the pattern stays up with no sign from the open page (it asks again every 30 s): never left on by a closed tab
 
 

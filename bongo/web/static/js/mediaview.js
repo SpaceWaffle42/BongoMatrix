@@ -58,7 +58,14 @@ export function openPreview(name, { fit = 'fit', speed = 1 } = {}) {
         segmented(FITS, fit, (v) => { fit = v; loop.refresh(); }, 'Fit')),
       h('p', { class: 'muted small flush' }, 'Drawn by the Matrix’s own code at its real size. Show it on the Matrix to check it on the LEDs.'),
       h('div', { class: 'row gap-s end wrap' }, send)));
-  dlg.addEventListener('close', () => { loop.stop(); dlg.remove(); });
+  const away = () => dlg.close();   // Back, or another page: the preview goes too (as the help guide does)
+  window.addEventListener('popstate', away);
+  window.addEventListener('hashchange', away);
+  dlg.addEventListener('close', () => {
+    window.removeEventListener('popstate', away);
+    window.removeEventListener('hashchange', away);
+    loop.stop(); dlg.remove();
+  });
   document.body.append(dlg);
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
   requestAnimationFrame(() => loop.refresh());

@@ -58,9 +58,15 @@ def visits(day: dt.date, often: bool, scenes: tuple = SCENES) -> dict:
 def body_offset(art, tag) -> float:
     """Where an animation's body sits relative to its feet point (from its first frame), so poses
     line up with each other when she switches between them."""
+    kept = getattr(art, "sized", None)
+    if kept is not None and (key := ("body_offset", tag)) in kept:
+        return kept[key]
     f0 = art.animations[tag][0]
     box = f0.image.getchannel("A").getbbox()
-    return f0.dx + (box[0] + box[2]) / 2
+    got = f0.dx + (box[0] + box[2]) / 2
+    if kept is not None:
+        kept[key] = got
+    return got
 
 
 def extent(art, tag, i):
@@ -93,6 +99,7 @@ class PetClock(Style):
             self.bg.paste(tuple(int(a + (b - a) * k) for a, b in zip((18, 14, 40), (40, 22, 30))), (0, y, W, y + 1))
         self.scenes = {}
         self.art_day = None
+        self.listed = {}                                     # (kind, coat) -> the scenes she may visit with
 
     def art(self, now):
         if self.art_day != now.date():  # her outfit can change at midnight
@@ -103,10 +110,14 @@ class PetClock(Style):
 
     def scene_list(self, now):
         pet = self.ctx.pet
-        own = load(pet.kind, pet.coat).tuning.get("clock_scenes")   # a kind that can't reach the digits says which
-        if own:
-            return tuple(s for s in own if s in SCENES + TALL_SCENES)
-        return TALL_SCENES if is_tall(load(pet.kind, pet.coat)) else SCENES   # measured undressed: a hat changes nothing
+        key = (pet.kind, pet.coat)
+        if key not in self.listed:
+            own = load(pet.kind, pet.coat).tuning.get("clock_scenes")   # a kind that can't reach the digits says which
+            if own:
+                self.listed[key] = tuple(s for s in own if s in SCENES + TALL_SCENES)
+            else:   # measured undressed: a hat changes nothing
+                self.listed[key] = TALL_SCENES if is_tall(load(pet.kind, pet.coat)) else SCENES
+        return self.listed[key]
 
     def render(self, now):
         text = hm(now, self.settings["hours"])

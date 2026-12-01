@@ -33,7 +33,9 @@ def kind(default) -> str:
 
 def number(value) -> bool:
     """A real number: not True/False, and not NaN or infinity (which Python's JSON reader lets through)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return abs(value) < 1e300 if isinstance(value, int) else math.isfinite(value)   # (an int of 400 digits can't be made a float)
 
 
 ACTION = re.compile(r"[a-z][a-z0-9_]{0,23}\Z")
@@ -96,8 +98,8 @@ def check(name: str, default, value, choices=None, limits=None) -> None:
             raise ValueError(f"{name}: keep it under {MAX_TEXT} characters (it has {len(value)})")
         expected = {"colour": "a colour like #FFB547", "auto": "a whole number, or nothing for automatic"}.get(k, f"a {k}")
         raise ValueError(f"{name}: expected {expected}, got {str(value)[:60]!r}")
-    if limits and number(value) and not limits[0] <= value <= limits[1]:
-        raise ValueError(f"{name}: {value} is outside {limits[0]} to {limits[1]}")
+    if limits and isinstance(value, (int, float)) and not isinstance(value, bool) and not limits[0] <= value <= limits[1]:
+        raise ValueError(f"{name}: {str(value)[:20]} is outside {limits[0]} to {limits[1]}")
 
 
 HELP_KEYS = {"title": str, "intro": str, "steps": list, "tips": list, "links": list,

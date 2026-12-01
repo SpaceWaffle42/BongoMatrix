@@ -117,13 +117,21 @@ def memory_of(uid: int) -> int:
     return sum(rss for _, rss in _processes_of(uid)) if can_shut_in() and uid >= 61000 else 0
 
 
+MOST_ENTRIES = 20000                             # files and folders a module's data folder may hold (millions of empty ones
+#                                                  would use up the card's inodes, whatever their bytes)
+
+
 def disk_of(folder: str, enough: int | None = None) -> int:
-    """Bytes of files under a module's data folder (it stops counting once past ``enough``)."""
-    total, todo = 0, [folder]
+    """Bytes of files under a module's data folder. With ``enough`` it stops counting once past that many bytes, or
+    once the folder holds more than ``MOST_ENTRIES`` files and folders (then it reports more than ``enough``)."""
+    total, seen, todo = 0, 0, [folder]
     while todo:
         try:
             with os.scandir(todo.pop()) as entries:
                 for entry in entries:
+                    seen += 1
+                    if enough is not None and seen > MOST_ENTRIES:   # (inside the folder: one flat one of millions stops here)
+                        return max(total, enough + 1)
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             todo.append(entry.path)
@@ -195,6 +203,7 @@ def _views(spec: dict) -> list[tuple[str, str, bool]]:
 def _hidden(spec: dict) -> list[str]:
     """Folders emptied in a child's view (anything kept is put back by ``_views``)."""
     paths = ["/home", "/root", "/etc/bongo", "/var/lib/bongo", spec["root"], str(MATRIX_DATA), str(Path(spec["data"]).parent),
+             "/boot", "/mnt", "/media",                  # the boot partition (world-readable: setup files can be on it), mounted cards
              "/run", "/var/run", "/var/lib/dbus",           # the host's sockets (D-Bus, journald...): none reachable
              "/tmp", "/var/tmp", "/dev/shm", "/run/lock"]  # shared places to write: each child gets empty ones
     out = []

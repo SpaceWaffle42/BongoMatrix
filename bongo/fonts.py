@@ -36,9 +36,6 @@ class Glyphs(dict):
     mask is only made the first time it is asked for: the big fonts hold thousands of characters, and
     making them all took half a second of the panel's time on first use."""
 
-    def __missing__(self, code):
-        raise KeyError(code)
-
     def __getitem__(self, code):
         glyph = dict.__getitem__(self, code)
         if len(glyph) == 6:

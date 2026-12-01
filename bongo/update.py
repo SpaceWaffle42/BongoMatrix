@@ -16,8 +16,10 @@ Progress and the outcome go to data/update-status.json, which the dashboard show
 data/ (config, uploads, pairing) are git-ignored, so an update never touches them.
 
 The display also looks for a new version by itself: a few minutes after it starts, then once a day
-(``keep_checking``). Nothing installs by itself; what it found is kept in data/update-check.json, the
-Software card says so, and the Matrix's public card for the hub (``public``) carries "update available".
+(``keep_checking``). What it found is kept in data/update-check.json, the Software card says so, and the
+Matrix's public card for the hub (``public``) carries "update available". Unless ``auto_update`` is switched
+off in the config, the new version is also downloaded and asked for by itself (``automatic``): at a start, or
+in the sleep hours when it was found later.
 """
 from __future__ import annotations
 
@@ -50,7 +52,7 @@ HEALTH_QUIET = 45      # the longest gap between frames that still counts as pla
 GIT_TIMEOUT = 120
 LOOK_TIMEOUT = 30          # for the update source to say what its newest commit is
 CHECK_FIRST = 300          # the display looks for a new version this long after it starts...
-CHECK_EVERY = 24 * 3600    # ...then once a day (nothing installs by itself)
+CHECK_EVERY = 24 * 3600    # ...then once a day
 CHECK_RETRY = (15 * 60, 3600, 6 * 3600)   # after a look that failed: again this soon, then 6-hourly until one works
 AUTO_SPREAD = 30 * 60      # automatic updates: each Matrix waits a random time up to this long first, so a house full of them doesn't restart at once
 QUIET_POLL = 10 * 60       # a downloaded update waits for the sleep hours: looked at this often
@@ -392,6 +394,13 @@ def wanted(config: dict) -> bool:
     return not isinstance(config, dict) or config.get("auto_update") is not False
 
 
+def web_off(config: dict) -> bool:
+    """The dashboard is switched off (``web.enabled`` false). The health check asks the dashboard how the restarted
+    display is, so an update could never be told to be good: every one would be rolled back. None is made."""
+    web = config.get("web") if isinstance(config, dict) else None
+    return isinstance(web, dict) and web.get("enabled") is False
+
+
 def by_choice_offline(config: dict) -> bool:
     """Offline mode is on (and allowed: it has joined Wi-Fi once): nothing automatic goes to the network."""
     return isinstance(config, dict) and config.get("offline_mode") is True and config.get("wifi_once") is True
@@ -501,6 +510,9 @@ def automatic(config: dict, data: Path = None, repo: Path = REPO, quiet=None, bo
     updater was asked to install it."""
     if not wanted(config) or by_choice_offline(config) or os.environ.get("BONGO_OFFLINE") or busy(data):
         return None
+    if web_off(config):
+        log.info("automatic updates need the dashboard (web.enabled is false): this Matrix stays as it is")
+        return None
     seen = known(config, data, repo)
     newest = seen["latest"]
     if not seen["available"] or not newest or tried(newest, data):
@@ -589,6 +601,16 @@ def report(state: str, message: str, data: Path = None, **extra) -> dict:
 
 
 def _write(path: Path, what: dict) -> None:
+    """``_put``, saying in the log when the card won't take it (full, read-only): the error still goes on up, so an
+    update that can't write its status ends as before, and the resume at the next display start picks it up."""
+    try:
+        _put(path, what)
+    except OSError as error:
+        log.warning("couldn't write %s: %s", path.name, error.strerror or type(error).__name__)   # (never the path or the text)
+        raise
+
+
+def _put(path: Path, what: dict) -> None:
     """Put a small file in place whole, and on the card for good: after a power cut the status file is all the
     updater has to go on (``unfinished``). Each writer has a temporary file of its own: the daily look, Check for
     updates and the updater can write at the same moment, and with one shared name the second found it gone."""
@@ -630,6 +652,8 @@ def status(data: Path = None) -> dict | None:
 
 
 STALE_SECONDS = 600  # a request or step older than this was never picked up (no updater installed?)
+STALE_LOCK = 120     # a git lock file older than this, with no git running, was left by a git that was killed
+STALE_TEMP = 600     # a half-written ``.update-*.tmp`` older than this was left by a power cut
 
 
 def running(data: Path = None) -> bool:
@@ -663,8 +687,12 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+RESTART_TIMEOUT = 300   # s: the unit is Type=notify, so ``restart`` waits for READY=1 (TimeoutStartSec=180) after the stop (90 s)
+
+
 def restart_service() -> None:
-    subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=60)
+    # (60 s here once rolled back a good update on a slow Pi Zero: the timeout is no verdict on the new version)
+    subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=RESTART_TIMEOUT)
 
 
 def dashboard_answers(port: int):
@@ -730,6 +758,7 @@ def resume(data: Path = None) -> bool:
     the old version back. True if it asked. While the updater itself is running (it has just
     restarted us), there is nothing to do."""
     data = data or DATA
+    sweep(data)   # (at every start: the leftovers of a power cut)
     if unfinished(data) is None:
         return False
     with open(data / "update.lock", "a") as lock:
@@ -739,6 +768,67 @@ def resume(data: Path = None) -> bool:
             return False                                     # the updater is at work, and watching us
         request_path(data).write_text(json.dumps({"at": _now(), "by": "resume"}))   # the status stays: it says where to pick up
     return True
+
+
+def _git_running(proc: str = "/proc") -> bool:
+    """Whether any git (or one of its helpers) is running. True where that can't be told: a lock is then left alone."""
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return True
+    for name in names:
+        if name.isdigit():
+            try:
+                comm = Path(proc, name, "comm").read_text().strip()
+            except OSError:
+                continue
+            if comm == "git" or comm.startswith("git-"):
+                return True
+    return False
+
+
+def clear_stale_locks(repo: Path = REPO, age: float = STALE_LOCK, now: float | None = None, proc: str = "/proc") -> list[str]:
+    """A power cut (or a kill) in the middle of ``git reset --hard`` leaves ``.git/index.lock``, and every later git
+    command, the rollback's too, then fails with "another git process". The updater holds update.lock, so no other
+    update is at work: a lock that is old and with no git running is a leftover. Returns the names it removed."""
+    cleared = []
+    when = time.time() if now is None else now
+    for name in ("index.lock", "HEAD.lock"):
+        lock = Path(repo) / ".git" / name
+        try:
+            idle = when - lock.stat().st_mtime
+            stale = idle >= age or idle < 0   # (no clock after a power cut: the Pi boots at or before the cut, so a lock can
+            # look "from the future"; the git check below is what really guards a live lock)
+        except OSError:
+            continue
+        if stale and not _git_running(proc):
+            try:
+                lock.unlink()
+            except OSError as error:
+                log.warning("couldn't remove the stale git lock %s: %s", name, logged(error))
+                continue
+            log.warning("removed a git lock left behind by a git that never finished: %s", name)
+            cleared.append(name)
+    return cleared
+
+
+def sweep(data: Path = None, age: float = STALE_TEMP, now: float | None = None) -> int:
+    """Remove the ``.update-*.tmp`` files a power cut left between the write and the rename in ``_write`` (a few bytes
+    each, one per cut, but never otherwise removed). Returns how many went."""
+    when = time.time() if now is None else now
+    gone = 0
+    try:
+        found = list((Path(data) if data else DATA).glob(".update-*.tmp"))
+    except OSError:
+        return 0
+    for path in found:
+        try:
+            if when - path.stat().st_mtime >= age:
+                path.unlink()
+                gone += 1
+        except OSError:
+            pass
+    return gone
 
 
 def _noted(newest: str, url: str, branch: str, data: Path) -> None:
@@ -776,12 +866,24 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             if (status(data) or {}).get("state") in ("installing", "restarting"):
                 return {"state": "busy", "message": "An update is already running"}   # (its status is what a power cut resumes from)
             return report("busy", "An update is already running", data=data)
+        clear_stale_locks(repo)   # (we hold update.lock: no other update is at work)
+        sweep(data)
         try:
             by = json.loads(request_path(data).read_text()).get("by")
         except Exception:
             by = None
         request_path(data).unlink(missing_ok=True)
-        head = old = _git("rev-parse", "HEAD", repo=repo)
+        try:
+            head = old = _git("rev-parse", "HEAD", repo=repo)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:   # (a damaged checkout, or none)
+            log.info("couldn't read the current version: %s", logged(error))
+            message = f"Couldn't read the current version: {why(error)}"
+            if (status(data) or {}).get("state") in ("installing", "restarting"):
+                return {"state": "failed", "message": message}   # (that status is what a power cut resumes from)
+            return report("failed", message, data=data)
+        if web_off(config) and unfinished(data) is None:   # (one cut short by a power cut is still finished, or put back)
+            return report("failed", "Updates need the dashboard, and web.enabled is false: this Matrix stays as it is",
+                          data=data, current=head)   # (no ``failed``: nothing is marked as tried)
         cut_short = unfinished(data)   # the last update never finished (power cut): pick it up, with its rollback
         if cut_short:
             try:

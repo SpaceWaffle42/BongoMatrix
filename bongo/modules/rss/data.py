@@ -340,10 +340,56 @@ _images: dict[str, object] = {}  # url -> small PIL image, or None after a faile
 _image_order: list[str] = []
 
 
+class _PublicHTTP(http.client.HTTPConnection):
+    """Dials only internet addresses, looked up once (bongo/sandbox/gate.py): a thumbnail's address is named by the
+    feed's content, never by the owner, so it may not point at the home network or this Matrix."""
+
+    def connect(self):
+        from bongo.sandbox.gate import connect
+        self.sock = connect(self.host, self.port)
+        self.sock.settimeout(self.timeout)
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        from bongo.sandbox.gate import connect
+        sock = connect(self.host, self.port)
+        sock.settimeout(self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _HTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PublicHTTP, req)
+
+
+class _HTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicHTTPS, req, context=self._context)
+
+
+_picture_opener = None
+
+
+def fetch_picture(url: str) -> bytes:
+    """A thumbnail's bytes (at most ``MAX_IMAGE_BYTES``): http and https only, redirects followed (to those only), and
+    every connection to a public address only."""
+    global _picture_opener
+    if _picture_opener is None:
+        opener = urllib.request.OpenerDirector()   # (not build_opener: no ftp:// or file:// handlers, no proxy)
+        for handler in (urllib.request.HTTPRedirectHandler(), _HTTP(), _HTTPS(), urllib.request.HTTPDefaultErrorHandler(),
+                        urllib.request.HTTPErrorProcessor(), urllib.request.UnknownHandler()):
+            opener.add_handler(handler)
+        _picture_opener = opener
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with _picture_opener.open(request, timeout=10) as response:  # noqa: S310 (http and https only)
+        return response.read(MAX_IMAGE_BYTES)
+
+
 def _fetch_image(url: str) -> None:
     from PIL import Image
     try:
-        raw = fetch_bytes(url)[:MAX_IMAGE_BYTES]
+        raw = fetch_picture(url)
         import io
         with Image.open(io.BytesIO(raw)) as im:
             if im.width * im.height > 16_000_000:
@@ -373,9 +419,3 @@ def image(url: str | None):
                 _images.pop(_image_order.pop(0), None)
             threading.Thread(target=_fetch_image, args=(url,), daemon=True, name="rss-image").start()
     return None
-
-
-def seed_image(url: str, img) -> None:
-    """Put a thumbnail in the cache (previews and tests)."""
-    with _lock:
-        _images[url] = img

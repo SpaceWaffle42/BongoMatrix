@@ -26,7 +26,7 @@ bongo/
   daylight.py    Follow daylight: the brightness through the day from the sun at the Matrix's location
   schema.py      setting types inferred from defaults, for validation and the dashboard
   media.py       the media library: built-in/ (shipped) and uploaded/ (from the dashboard)
-  holidays.py    offline holiday rules (Easter, bank holidays, "last Monday in May")
+  holidays/      offline holiday rules (Easter, bank holidays, "last Monday in May")
   live.py        what's on now, shared between the player and the dashboard
   panelpreview.py  the editor's unsaved draft held on the panel for a while (Preview on the panel)
   web/           the dashboard: JSON API + a small single-page app (pair with a PIN)
@@ -66,12 +66,14 @@ See [docs/MODULES.md](docs/MODULES.md) to write a module and
 | Text | static, scroll | Your own message, centred or scrolling. |
 | Media | fit, fill, pixel | Images, animated GIFs and short videos (first 15 s, needs `ffmpeg`) from the media library; `pixel` scales pixel art crisply. |
 | Announcements | banner, card, flash | Notices scheduled by date, weekday and hour; several rotate. |
-| News | ticker, headline, picture | Headlines from RSS/Atom feeds, newest first; `picture` shows the story's thumbnail beside it. A feed must be an http(s) address that really serves RSS or Atom; the dashboard checks new feeds when you save. Each feed can have word filters: only stories that mention, and never show stories that mention, the words or phrases you list. |
+| News | ticker, headline, picture | Headlines from RSS/Atom feeds, newest first; `picture` shows the story's thumbnail beside it. A feed must be an http(s) address that really serves RSS or Atom; the dashboard checks new feeds when you save. Thumbnails are only fetched from public internet addresses, so a feed on your home network (a LAN address) shows its stories without pictures. Each feed can have word filters: only stories that mention, and never show stories that mention, the words or phrases you list. |
 | Calendar | Today: page, desk, date_line, week · Month: month, numbers, dots, year · Progress: progress, rings, weeks, percent · Countdown: countdown_days, countdown_clock, countdown_flip, countdown_ring, countdown_tearoff | One list of your dates (once, every year or a holiday; time, message, icon, colour) shown on the calendar looks; the countdowns count down to the soonest (or, with none, the next ticked holiday). The Countdown module moved in on 12 Nov 2026: saved entries move over by themselves. |
 | Pet | life, idle, eating, napping, playing, zoomies, … | Mochi the cat, or one of the other animals, in her home. Life plays the ticked modes through the day; the `wander` overlay walks her across other screens. Pick her and name her on the Pet page (Settings > Modules > Pet). |
 | Sky | moon, sun | Moon phase and next full/new moon; today's sun arc with sunrise and sunset. |
 
 ## Try it without a panel
+
+Needs Python 3.10 or newer (Raspberry Pi OS Bookworm has 3.11).
 
 ```bash
 python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
@@ -94,6 +96,8 @@ Previews are LED-look GIFs rendered by exactly the code that drives the panel.
 3. Copy `config.example.json` to `data/config.json` and edit the playlist.
    An empty playlist plays every module in its default style.
 4. `sudo ./venv/bin/python -m bongo run`, or install `deploy/bongo-matrix.service`.
+   The display needs its dashboard (`web.port`, 5000 by default): it starts the dashboard before the panel, and if that
+   port stays taken after a few tries the display stops and systemd starts it again.
 
 A display needs only the public build on GitHub: the code without tests, tools, the roadmap or the dashboard
 demo. Install it as a git checkout:
@@ -118,10 +122,13 @@ Settings → Software shows the running version (its label: `v1.0.0`, or `v1.0.0
 display service can only write to `data/`, so it never replaces its own code: it leaves a
 request in `data/update-request.json`, and the updater (`deploy/bongo-update.path` +
 `deploy/bongo-update.service`) fetches the branch, installs it, reinstalls packages if
-`requirements.txt` changed, restarts the display and waits for the dashboard to answer. If the
+`requirements.txt` changed, restarts the display and waits until it has been showing frames for a while. If the
 new version doesn't start, it puts the old one back. The display also looks for a new version by
-itself, five minutes after it starts and then once a day (sooner again after a look that failed):
-nothing installs by itself, but the
+itself, five minutes after it starts and then once a day (sooner again after a look that failed).
+Unless Settings → Software → "Update automatically when it starts" is switched off (it is on by default), a new
+version it finds is downloaded and installed by itself: at once after a start, or in the sleep hours when it was
+found later (the first look waits a random extra time of up to 30 minutes, so a house of Matrices doesn't restart
+together). With it off nothing installs by itself, but the
 Software card says one is ready, and so does its card on the hub (`http://matrix.local`), with an
 **Update…** button that opens this card to confirm it. Install the updater once:
 
@@ -130,10 +137,16 @@ sudo cp deploy/bongo-update.path deploy/bongo-update.service /etc/systemd/system
 sudo systemctl daemon-reload && sudo systemctl enable --now bongo-update.path
 ```
 
+An update replaces the code, not the files in `/etc/systemd/system`: when a file in `deploy/` changes (the updater's
+`TimeoutStartSec`, say), copy it again with the same commands, then `sudo systemctl daemon-reload`.
+
 Updates come from `main` of the public build above (https://github.com/SpaceWaffle42/BongoMatrix). No sign-in
 is needed or sent: a Matrix's own git settings never give that address a token. Settings → Software → Advanced can
 point a display somewhere else (your own fork, say); it warns first, because whatever is at that address runs on
 the display. `python -m bongo update` checks from the command line.
+A Matrix with its dashboard switched off (`web.enabled: false`) is never updated: the updater judges a new version by
+asking the dashboard how the restarted display is, so the update is refused, with that reason in its status, and the
+Matrix stays as it is.
 
 **Beta channel.** The `prod_device` branch of that repository is built from every green change and is where new work
 arrives first; `main` is the release, moved up from `prod_device` by hand. To follow the beta, open Settings →

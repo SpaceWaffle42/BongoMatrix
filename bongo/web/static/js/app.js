@@ -193,7 +193,13 @@ const SECTIONS = { playlist: 'playlist', safe_area: 'safe area', sleep: 'sleep s
   location: 'location', update: 'update source', name: 'name', timezone: 'time zone', modules_off: 'module switches' };
 /** Save part of the config. If another phone or tab has saved the same part since this page loaded
  *  it, the Matrix says so (409) and we ask before replacing their work with ours. */
-async function putConfig(part) {
+let putting = Promise.resolve();   // saves go one after another: a second tap would carry the old marks and look like another device's change
+function putConfig(part) {
+  const run = putting.then(() => sendConfig(part));
+  putting = run.catch(() => {});
+  return run;
+}
+async function sendConfig(part) {
   const base = {};
   if (S.revs) for (const key of Object.keys(part)) base[key] = S.revs[key] ?? '-';   // '-': it wasn't set when we loaded
   let res;
@@ -365,6 +371,9 @@ function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch {
 document.getElementById('draft-apply').addEventListener('click', applyDraft);
 document.getElementById('draft-discard').addEventListener('click', discardDraft);
 document.querySelector('.brand').setAttribute('href', href('/'));
+// "Skip to content" is href="#view": with <base href="/"> that means "/#view" (a reload at the Now page from any other page), and in
+// the demo the hash is the route. So it only moves focus (the main region has tabindex -1, and focusing it scrolls to it)
+document.querySelector('.skip')?.addEventListener('click', (e) => { e.preventDefault(); document.getElementById('view')?.focus(); });
 window.addEventListener('beforeunload', (e) => { if (dirtyCount()) { e.preventDefault(); e.returnValue = ''; } });
 // Back takes you off the page a dialog belongs to (the style picker, a preview): it goes too, instead of staying
 // open over the next page, still editing a screen that's no longer there

@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import secrets
 import tempfile
@@ -26,7 +27,10 @@ from PIL import Image
 
 from bongo import durable
 
+log = logging.getLogger("bongo.pairing")
+
 MAX_DEVICES = 8
+SEEN_RETRY = 300                     # s before a failed "last seen" write is tried again
 PIN_SECONDS = 120
 PIN_MOST = 300                       # one showing, however many times it is asked for again
 REST_SECONDS, REST_MOST = 30, 3600   # between showings nobody paired from: 30 s, doubling each time, to an hour
@@ -51,6 +55,7 @@ class Pairing:
         self.rest_until = 0.0   # ...and so when a browser that isn't paired may next ask
         self.wrong: dict[str, list] = {}   # address -> [wrong PINs in a row, when it may try again]
         self.guessed = 0                    # wrong PINs at the one showing now, from anyone
+        self._stamp_after = 0.0             # a "last seen" write that failed (card full) isn't tried again before this
 
     @staticmethod
     def _new_pin() -> str:
@@ -66,10 +71,14 @@ class Pairing:
     def _save(self, devices: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        with os.fdopen(fd, "w") as f:
-            json.dump(devices, f, indent=2)
-        os.chmod(tmp, 0o600)
-        durable.replace(tmp, self.path)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(devices, f, indent=2)
+            os.chmod(tmp, 0o600)
+            durable.replace(tmp, self.path)
+        except BaseException:   # (a full card: the half-written temporary file must not stay and fill it further)
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     # -- the flow ------------------------------------------------------------------------
     def show_pin(self, paired: bool = True) -> float:
@@ -143,9 +152,13 @@ class Pairing:
             device = next((d for d in devices if secrets.compare_digest(d["hash"], digest)), None)
             if device:
                 now = dt.datetime.now(dt.timezone.utc)
-                if now - dt.datetime.fromisoformat(device["seen"]) > dt.timedelta(minutes=5):
+                if now - dt.datetime.fromisoformat(device["seen"]) > dt.timedelta(minutes=5) and self.clock() >= self._stamp_after:
                     device["seen"] = now.isoformat(timespec="seconds")  # coarse, so the SD card isn't written per request
-                    self._save(devices)
+                    try:
+                        self._save(devices)
+                    except OSError as error:   # only a note of when it was seen: never a reason to refuse a paired browser
+                        self._stamp_after = self.clock() + SEEN_RETRY
+                        log.warning("couldn't note when %s was last seen: %s", device.get("name"), error)
             return device
 
     def remove(self, device_id: str) -> bool:

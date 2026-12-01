@@ -75,12 +75,7 @@ class FeedError(ValueError):
 def _private_write(path: Path, text: str) -> None:
     """Write a file only the Matrix can read (it's created that way, never readable for a moment)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    durable.replace(tmp, path)
+    durable.write_text(path, text, 0o600)
 
 
 # -- the saved list (with the links) ----------------------------------------------------------------

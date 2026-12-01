@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import random
+import time
 
 from . import scenes
 from .scenes import LYING, Script, Shot
@@ -341,13 +342,21 @@ AWAY = dt.timedelta(minutes=25)   # away this long and she starts afresh, as her
 _LIVES: dict = {}   # (room, pet, name) -> her Roamer, so she carries on where she was when her screen comes round again
 
 
+_SEEN: dict = {}    # the same keys -> when (time.monotonic) a screen last asked for that life
+
+
 def roamer(art, key: str, room, pet, now: dt.datetime) -> Roamer:
     who = (key, pet.kind, pet.coat, pet.name)
+    seen = _SEEN[who] = time.monotonic()
     r = _LIVES.get(who)
     if r is not None:
         now = like(now, r.clock)
     stale = r is None or now - r.clock > AWAY or (r.recent and now < r.recent[0][0])
     if stale:   # first time, long away, or the clock went back: she starts afresh from what the time of day says
+        for other in list(_LIVES):   # (and a life nobody has asked for in AWAY of real time is let go)
+            if other != who and seen - _SEEN.get(other, -1e9) > AWAY.total_seconds():
+                del _LIVES[other]
+                _SEEN.pop(other, None)
         r = _LIVES[who] = Roamer(art, room, pet.name, now, f"{who}{now.date().isoformat()}{now.hour}")
     r.art = art       # today's outfit
     return r

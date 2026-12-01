@@ -74,6 +74,13 @@ class Moon(Style):
         self.labels(img, mx + d + 3, my, d, now, frac, waxing, accent, text, footer)
         return img
 
+    def phases(self, now):
+        """``astro.next_phases(now)``, worked out again only once its first moment has gone by (or the clock went back)."""
+        kept = getattr(self, "_phases", None)
+        if kept is None or now < kept[0] or now >= min(kept[1].values()):
+            kept = self._phases = (now, astro.next_phases(now))
+        return kept[1]
+
     def labels(self, img, x0, top, d, now, frac, waxing, accent, text, footer):
         w, h = self.ctx.width, self.ctx.height
         room = w - x0 - 1
@@ -91,7 +98,7 @@ class Moon(Style):
             f = self.tiny if i == len(lines) - 1 and len(lines) > 1 else font
             f.draw(img, x0, y + i * pitch, s, colour)
         if footer:
-            phases = astro.next_phases(now)
+            phases = self.phases(now)
             name, when = min(((n, phases[n]) for n in ("full", "new")), key=lambda kv: kv[1])
             day = when.astimezone(now.tzinfo)
             s = f"{name.upper()} {day.day} {day:%b}".upper()

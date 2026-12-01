@@ -439,10 +439,13 @@ Anyone who imports a module accepts these; the import review says so before "I t
   the review spells out what each `*.` site means.
 - **"Any site".** A module whose "Only allow the sites it lists" is unticked shares the Matrix's network:
   any site, the home network, and other programs on the Matrix that listen on its network.
-- **Disk.** A module may keep up to 100 MB in its data folder. Over that it is stopped and the folder emptied.
+- **Disk.** A module may keep up to 100 MB, and up to 20,000 files and folders, in its data folder. Over either it is stopped and the folder emptied.
 - **Idle.** A module's process is stopped 30 minutes after its last frame on the panel (10 minutes if only
   previews used it) and started again when next needed, so one taken out of the playlist doesn't keep running.
   Not one that asked to work in the background, and was let: that one runs for as long as it is switched on.
+- **First showing.** A screen of an imported module starts its look in the module's process and waits at
+  most 1 s for it. If the process is busy or still starting (the first showing after a start), that showing is
+  skipped and the player moves on; the next time it comes round it plays.
 - **Location.** A module isn't given the Matrix's location from Settings (`ctx.home` is `None`): if it needs a
   place, it asks for one in its own settings.
 - **Links that aren't GitHub.** Whoever runs that place decides what is downloaded; the Matrix can't tell
@@ -599,7 +602,7 @@ MODULE = Module(id="garage_door", name="Garage Door", styles={}, background=Brid
 - **A module with a background task may have no screens at all**: `styles={}`. It is then not offered in Add a
   module and has no playlist entry; it shows in Settings > Modules ("On: it works in the background") and has
   its card. A module without a background task still needs at least one style.
-- The limits of every imported module apply as before: 300 MB of memory, 100 MB on disk, 32 processes or
+- The limits of every imported module apply as before: 300 MB of memory, 100 MB and 20,000 files on disk, 32 processes or
   threads, output cut to 20 lines every 10 seconds.
 - What it prints (`print`, or anything written to stderr: a traceback too) goes to the Matrix's log, one line
   at a time, each starting with `[your_module_id]` (`[garage_door] connected to 192.168.1.60`), at most 500

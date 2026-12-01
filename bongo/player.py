@@ -434,7 +434,7 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
             continue
         if asleep:
             current = schedule.sleep_playlist
-            key = tuple(map(id, current))  # the list is rebuilt each pass; its entries are not
+            key = len(current)  # (the list and its entries are rebuilt each pass, so not keyed by them: that grew ``position`` for ever)
             index = position.get(key, 0)
             position[key] = index + 1
             entry, upcoming, turns = current[index % len(current)], current[(index + 1) % len(current)], len(current)

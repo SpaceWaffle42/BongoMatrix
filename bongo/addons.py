@@ -522,8 +522,6 @@ def preview_gif(frames, scale: int = 5) -> str:
 
 # -- an import, step by step (the dashboard polls it) ------------------------------------------------------
 class Job:
-    STEPS = ("fetch", "check", "try", "ready")
-
     def __init__(self, token: str, source: str):
         self.token, self.source = token, source
         self.step, self.state, self.message = "fetch", "working", ""
@@ -973,7 +971,7 @@ def check_updates() -> list[str]:
                 manifest = json.loads(_get(f"https://raw.githubusercontent.com/{src['repo']}/{src['ref']}/{inside}{MANIFEST}", 64 << 10))
                 version = str(manifest.get("version", ""))[:20]
                 found[module_id] = {"version": version, "ref": src["ref"]} if version and version != info.get("version") else None
-        except (ImportProblem, FileNotFoundError, ValueError, KeyError, TypeError) as error:
+        except (ImportProblem, FileNotFoundError, ValueError, KeyError, TypeError, AttributeError) as error:   # (AttributeError: a manifest that is a list)
             log.info("couldn't check %s for an update: %s", module_id, error)
     with _lock:
         state = load_state()

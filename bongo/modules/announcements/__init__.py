@@ -62,7 +62,17 @@ def is_active(item, now):
 
 def active(items, now):
     """The notices on now. One with neither a title nor a message is left out: it would only be a blank screen."""
-    return [i for i in items if is_active(i, now) and has_words(i)]
+    out = []
+    for i in items:
+        try:
+            if not (is_active(i, now) and has_words(i)):
+                continue
+            if not (isinstance(i.get("title", ""), str) and isinstance(i.get("text", ""), str)):
+                i = {**i, "title": str(i.get("title") or ""), "text": str(i.get("text") or "")}   # (null, or not text)
+        except (ValueError, TypeError, AttributeError):   # a date or time that can't be read: it isn't shown
+            continue
+        out.append(i)
+    return out
 
 
 def has_words(item):

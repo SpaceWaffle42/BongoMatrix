@@ -81,7 +81,7 @@ export class FrameLoop {
     this.canvas = canvas; this.o = opts; this.visible = true; this.timer = 0; this.alive = true; this.last = null;
     this.failures = 0;
     if ('IntersectionObserver' in window) {
-      this.io = new IntersectionObserver(([e]) => { this.visible = e.isIntersecting; if (this.visible) this.kick(); });
+      this.io = new IntersectionObserver((seen) => { this.visible = seen[seen.length - 1].isIntersecting; if (this.visible) this.kick(); });   // (the newest report, if several came together)
       this.io.observe(canvas);
     }
     this.onVis = () => this.kick();

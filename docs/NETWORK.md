@@ -19,7 +19,9 @@ How a Matrix gets onto Wi-Fi, stays on it, and is found. The design is the accep
 | Its name or address changes | The panel shows the name, address and a dashboard code for 10 s. |
 
 - **Names:** the display name becomes the network name: `Kitchen` is `kitchen.local`. Until it's named it is `matrix-7f3a` (the end of its hardware address).
+- **Switching the dashboard off:** the Wi-Fi manager, the setup page and the address screen start with the dashboard. With `web.enabled: false` there is no Wi-Fi setup, no address screen, and no update (the updater judges a new version by asking the dashboard).
 - **Port 80:** `http://kitchen.local` works with no `:5000` (turn off with `"web": {"port80": false}`).
+- **The display needs its dashboard:** if the dashboard's port is taken the display tries 5 times, 2 seconds apart, then stops and systemd starts it again. This is on purpose: the updater decides whether a new version works by asking the dashboard, so a version whose dashboard can't start must not keep running.
 - **Setup password:** a new one each time setup opens (`kite-4729`), so one seen on a panel isn't good forever. It stays the same while one setup is open, including after a failed try and a "Look again".
 - **Setup network's security:** plain WPA2 (AES), with protected management frames off. NetworkManager's own hotspot defaults make many phones answer "incorrect password".
 - **Saved networks** are matched by network name, whatever their connection is called (Raspberry Pi Imager's is `preconfigured`).

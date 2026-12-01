@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar as cal
 import datetime as dt
+import functools
 import math
 
 import numpy as np
@@ -61,7 +62,13 @@ class _Base(Scrolls, Style):
     def occurrence(self, spec, after: dt.date) -> dt.date | None:
         if isinstance(spec, dt.date):
             return spec if spec >= after else None
-        return holidays.next_date(spec, after)
+        kept = self.__dict__.setdefault("_next", {})   # (a rule and a day always give the same date)
+        if len(kept) > 2048:
+            kept.clear()
+        key = (spec, after)
+        if key not in kept:
+            kept[key] = holidays.next_date(spec, after)
+        return kept[key]
 
     def ink_of(self, title, own, plain):
         """A date's colour: its source's when colour coded, else ``plain`` (the screen's own colours)."""
@@ -74,13 +81,16 @@ class _Base(Scrolls, Style):
     def marked(self, year: int, month: int) -> dict[int, tuple]:
         """Days of this month with a holiday or event, and the colour to mark each with: the event colour,
         or when colour coded the colour of the day's first event of yours (else its holiday's)."""
-        first = dt.date(year, month, 1)
-        days = {}
-        for spec, title, own, _ in sorted(self.dates, key=lambda x: not x[2]):   # your dates before holidays
-            d = self.occurrence(spec, first)
-            if d and (d.year, d.month) == (year, month):
-                days.setdefault(d.day, self.ink_of(title, own, self.event_ink))
-        return days
+        kept = self.__dict__.setdefault("_marked", {})   # (dates and colours are fixed when the screen starts)
+        if (year, month) not in kept:
+            first = dt.date(year, month, 1)
+            days = {}
+            for spec, title, own, _ in sorted(self.dates, key=lambda x: not x[2]):   # your dates before holidays
+                d = self.occurrence(spec, first)
+                if d and (d.year, d.month) == (year, month):
+                    days.setdefault(d.day, self.ink_of(title, own, self.event_ink))
+            kept[(year, month)] = days
+        return dict(kept[(year, month)])
 
     def marquee(self, img, x, baseline, width, text, ink, now):
         """Draw ``text`` in a ``width``-px window, scrolling it if it's too long: held at its start, moved
@@ -105,6 +115,7 @@ def digits_width(font, text: str) -> int:
     return sum(_ink(font, ch)[2] - _ink(font, ch)[0] for ch in text) + len(text) - 1
 
 
+@functools.lru_cache(maxsize=256)
 def _ink(font, ch):
     m = Image.new("L", (font.width(ch) + 2, 20))
     font.draw(m, 0, 15, ch, 255)
@@ -130,6 +141,7 @@ class Page(_Base):
     defaults = {"times_to_scroll": 1}   # a title too long for its space goes all the way along this many times
 
     @staticmethod
+    @functools.lru_cache(maxsize=256)
     def lit_rows(font, text):
         """(first, last) lit row of ``text``, counted from the row its baseline is drawn on (so first is negative)."""
         scratch = Image.new("L", (font.width(text) + 2, font.cap + 16))

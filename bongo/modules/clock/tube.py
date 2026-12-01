@@ -95,10 +95,10 @@ class Nixie(Style):
                 e = p * p * (3 - 2 * p)                      # ease: the old one dims as the new one glows up
                 new = np.maximum(old * (1 - e), new * e)
             light = np.maximum(light, new * flicker)
-            ys, xs = np.nonzero(self.place(self.glyphs["8"], x, tw))
+            ys, xs = np.nonzero(ghost)
             self.inside[ys.min():ys.max() + 1, xs.min() + 1:xs.max()] = True
             if lit_rows is None:
-                rows = np.flatnonzero(self.place(self.glyphs["8"], x, tw).any(1))
+                rows = np.flatnonzero(ghost.any(1))
                 lit_rows = (rows.min(), rows.max())
             x += tw + gap
             if i in pairs:                                          # the colon, between tube pairs

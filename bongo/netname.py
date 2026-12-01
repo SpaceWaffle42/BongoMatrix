@@ -35,6 +35,7 @@ SHOW_SECONDS = 10
 FIRST_SECONDS = 60   # ...the first time, on a Matrix no browser has paired with yet (someone is setting it up)
 REMIND = 60          # ...and it comes back this long after it last went, until one has
 CHECK_SECONDS = 10
+REDIRECT_TIMEOUT = 10   # s a connection to port 80 may sit with nothing sent before it is dropped
 DEFAULT_NAME = "Bongo Matrix"   # the name a Matrix has before you give it one
 AVAHI = Path("/etc/avahi/services")
 
@@ -149,6 +150,8 @@ def redirect_server(port: int, target: int, host: str = "0.0.0.0", override=None
     ``override()`` may return a URL to send every request to instead (the setup page while Wi-Fi setup
     is open: a phone checking for a sign-in page then opens it by itself)."""
     class Redirect(BaseHTTPRequestHandler):
+        timeout = REDIRECT_TIMEOUT   # (without one a silent client held its thread and socket for ever)
+
         def do_GET(self):  # noqa: N802 (http.server's naming)
             elsewhere = override() if override else None
             if elsewhere:

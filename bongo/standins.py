@@ -150,16 +150,19 @@ def blank(text, values) -> str:
     return text
 
 
-HUSHED: set = set()   # secret settings screens have been handed (``hush``): never in the log
+HUSHED: dict = {}   # secret settings screens have been handed (``hush``): never in the log (oldest first)
 
 
 def hush(values) -> None:
     """Note secrets a screen has just been handed with its settings (``Module.create`` does), so that no log line,
     the Matrix's own or what an imported module prints, ever carries one (``install``)."""
     with _lock:
-        HUSHED.update(v for v in values if isinstance(v, str) and len(v) >= 6)
-        if len(HUSHED) > 500:   # (only what was handed lately: a secret replaced a thousand times ago isn't kept for ever)
-            HUSHED.clear()
+        for v in values:
+            if isinstance(v, str) and len(v) >= 6:
+                HUSHED.pop(v, None)   # (handed again: it counts as the newest)
+                HUSHED[v] = None
+        while len(HUSHED) > 500:   # (only what was handed lately: a secret replaced a thousand times ago isn't kept for ever)
+            del HUSHED[next(iter(HUSHED))]
 
 
 def secrets_now() -> list:

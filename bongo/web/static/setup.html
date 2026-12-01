@@ -132,7 +132,7 @@ details li { margin:6px 0; }
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let chosen = null, manual = false, state = {}, polling = null;
+let chosen = null, manual = false, state = {};
 let localError = '', lastNets = '', nameTouched = false, countryTouched = false, adapterTouched = false, adaptersSig = '';
 const COUNTRY_NAMES = { GB: 'United Kingdom', IE: 'Ireland', US: 'United States', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand',
   DE: 'Germany', FR: 'France', ES: 'Spain', IT: 'Italy', NL: 'Netherlands', BE: 'Belgium', PT: 'Portugal', SE: 'Sweden', NO: 'Norway',
@@ -288,13 +288,16 @@ function show(s) {
   if (!joining && !done && chosen) { showPassword(); update(); }   // (a saved password just refused: ask for it now)
 }
 
+let asking = false;   // one request at a time: while the hotspot is down a hung one isn't joined by another every 3 s, and an old answer can't land after a newer one
 async function poll() {
+  if (asking) return;
+  asking = true;
   try {
-    const res = await fetch('/api/setup', { headers: { Accept: 'application/json' } });
+    const res = await fetch('/api/setup', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
     if (res.ok) show(await res.json());
-  } catch { /* the hotspot is down while it tries: keep the last view */ }
+  } catch { /* the hotspot is down while it tries: keep the last view */ } finally { asking = false; }
 }
-poll(); polling = setInterval(poll, 3000);
+poll(); setInterval(poll, 3000);
 </script>
 </body>
 </html>
