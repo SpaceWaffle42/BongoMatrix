@@ -57,11 +57,11 @@ footer { color:var(--muted); font-size:12px; text-align:center; padding:8px 16px
 <header>
   <img id="logo" alt="" width="32" height="32" onerror="this.hidden=true" onload="this.hidden=false">
   <h1>Matrix hub</h1>
-  <p id="sub">Every Matrix on this network</p>
+  <p id="sub" role="status">Every Matrix on this network</p>
   <span class="grow"></span>
   <div class="pick" role="group" aria-label="View"><span>View</span><span><button type="button" id="logo-normal" aria-pressed="true" title="Each Matrix's live picture, and the round-wall logo">Normal</button><button type="button" id="logo-simple" aria-pressed="false" title="Just the details: no pictures, and the three-block logo (easier to tell apart when small)">Simple</button></span></div>
 </header>
-<main id="cards" aria-live="polite"><p class="empty">Looking for Matrices…</p></main>
+<main id="cards"><p class="empty">Looking for Matrices…</p></main>
 <footer>Read-only: open a Matrix's dashboard to change or update it. Each one pairs on its own.</footer>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -142,10 +142,13 @@ function card(m) {
   </article>`;
 }
 
+let loading = false;
 async function load() {
+  if (loading) return;   // (one at a time: a hub that doesn't answer mustn't get another request every 5 s behind the first)
+  loading = true;
   tick += 1;
   try {
-    const res = await fetch('/api/hub', { headers: { Accept: 'application/json' } });
+    const res = await fetch('/api/hub', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined });
     const data = await res.json();
     const via = new URLSearchParams(location.search).has('via');
     if (!data.hub && data.leader && data.leader.address && !via) {   // another Matrix is the hub: go there, once
@@ -157,11 +160,13 @@ async function load() {
     $('sub').textContent = list.length ? `${list.length} Matri${list.length === 1 ? 'x' : 'ces'} on this network${ready ? ` · ${ready} ${ready === 1 ? 'has' : 'have'} an update` : ''}`
       : 'Every Matrix on this network';
     shown = list;
+    const at = document.activeElement?.closest?.('#cards a')?.getAttribute('href');   // a link has keyboard focus: put it back after the redraw
     $('cards').innerHTML = list.length ? list.map(card).join('')
       : `<p class="empty">${data.available === false ? 'The hub isn\'t running on this Matrix.' : 'Looking for Matrices…'}</p>`;
+    if (at) $('cards').querySelector(`a[href="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
   } catch {
     $('sub').textContent = 'Can\'t reach the hub right now; trying again';
-  }
+  } finally { loading = false; }
 }
 $('logo-normal').onclick = () => setStyle('normal', true); $('logo-simple').onclick = () => setStyle('simple', true);
 setStyle(style);

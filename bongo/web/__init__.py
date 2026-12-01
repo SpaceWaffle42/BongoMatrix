@@ -128,7 +128,7 @@ def verify_new(current: dict, merged: dict, modules: dict) -> list[str]:
 
 
 def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = None,
-               fonts=None, started=None, network=None, hub=None) -> Flask:
+               fonts=None, started=None, network=None, hub=None, playdates=None) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # a whole config is a few KB
     logs = logs or LogBuffer()
@@ -206,17 +206,25 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             abort(415)  # cross-site forms can't send JSON, so this is the CSRF check
         if path.startswith("/api/pair"):
             return None
+        if path == "/api/playdates/prove" and request.method == "POST":
+            return None   # another Matrix showing it's the one linked (bongo/playdates.py): proves, reveals nothing
         if path.startswith("/api/setup") and setup_client():
             return None
         if request.method in ("GET", "HEAD") and (path.startswith("/api/public") or path in ("/api/hub", "/api/health")):
             return None   # read-only, nothing private: the hub page, other Matrices and the updater read these
-        if pairing.check(request.cookies.get(COOKIE)) is None:
+        device = pairing.check(request.cookies.get(COOKIE))
+        if device is None:
             return jsonify(error="not paired"), 401
+        # another Matrix of the household (bongo/playdates.py): its token is good for the playdate calls only, and
+        # those calls are good for nothing but another Matrix
+        if (device.get("scope") == "matrix") != path.startswith("/api/playdates/peer/"):
+            return jsonify(error="not for this device"), 403
         return None
 
     @app.post("/api/pair/show")
     def pair_show():
-        paired = pairing.check(request.cookies.get(COOKIE)) is not None
+        device = pairing.check(request.cookies.get(COOKIE))
+        paired = device is not None and device.get("scope") != "matrix"   # (another Matrix waits like a stranger)
         if not paired:   # each address has its own 5 s between asks, and a paired browser none: a stranger asking
             who, now = request.remote_addr or "", time.time()   # over and over can't make the owner wait
             if now - last_show.get(who, 0.0) < 5:
@@ -234,7 +242,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def pair():
         data = body()
         try:
-            token = pairing.pair(str(data.get("pin", ""))[:12], str(data.get("name", "")), request.remote_addr or "")
+            token = pairing.pair(str(data.get("pin", ""))[:12], str(data.get("name", "")), request.remote_addr or "",
+                                 matrix=data.get("matrix") is True)
         except PermissionError as error:
             return jsonify(error=str(error)), 403
         response = jsonify(ok=True)
@@ -243,7 +252,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
 
     @app.get("/api/pair/status")
     def pair_status():
-        return jsonify(paired=pairing.check(request.cookies.get(COOKIE)) is not None)
+        device = pairing.check(request.cookies.get(COOKIE))
+        return jsonify(paired=device is not None and device.get("scope") != "matrix")
 
     @app.get("/api/health")
     def health():
@@ -1466,6 +1476,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     from bongo.web import pet_decor
     pet_decor.register(app, modules=modules, live=live, pairing=pairing, load=load, cookie=COOKIE, fonts=fonts)
 
+    # -- the Pet module's Playdates card, and the household's Matrixes asking each other (pet_playdates.py) --
+    from bongo.web import pet_playdates
+    pet_playdates.register(app, service=playdates, pairing=pairing, cookie=COOKIE)
+
     @app.get("/api/places")
     def place_search():
         """Real places matching what's typed, for location settings (name -> coordinates)."""
@@ -1559,6 +1573,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
 
     @app.delete("/api/devices/<device_id>")
     def remove_device(device_id):
+        gone = next((d for d in pairing.devices() if d["id"] == device_id), None)
+        if gone and gone.get("scope") == "matrix" and gone.get("peer") and playdates is not None:
+            playdates.unlink(gone["peer"])   # another Matrix's: the playdate link goes with it (and it is told)
         removed = pairing.remove(device_id)
         if removed:
             live.preview.unpaired(device_id)   # (its Preview on the panel, if any, ends now: not 30 s from now)
@@ -1634,6 +1651,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         else:
             colour_test.stop()
         return jsonify(on=colour_test.on)
+
+    # -- a way back from panel settings that blank the panel (Settings > Device > Advanced: panel) -------
+    from bongo import panelguard
+    panelguard.register(app, body, save_lock)
 
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
     @app.post("/api/restart")

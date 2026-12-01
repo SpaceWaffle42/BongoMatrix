@@ -407,6 +407,23 @@ class Store:
                 self._save(kept)
             return new
 
+    def snapshot(self, module_id: str):
+        """The module's saved settings as they are now (None: it has none), for ``restore``."""
+        with self.lock:
+            had = self._load().get(module_id)
+            return None if had is None else json.loads(json.dumps(had))
+
+    def restore(self, module_id: str, had) -> None:
+        """Put back what ``snapshot`` returned (an install that failed after ``adopt``)."""
+        with self.lock:
+            kept = dict(self._load())
+            if had is None:
+                kept.pop(module_id, None)
+            else:
+                kept[module_id] = had
+            if kept != self._load():
+                self._save(kept)
+
     def change(self, module_id: str, abilities: dict, sent: dict) -> None:
         """Save what the dashboard sent ({name: value}). A field left out stays as it is; a secret sent as ""
         or null is cleared. Raises ``Problem`` (nothing saved) if any value isn't right."""

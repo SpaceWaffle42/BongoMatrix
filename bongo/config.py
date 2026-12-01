@@ -412,9 +412,6 @@ def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> 
             notes.append("splash: now a playlist item; added one at the top of the playlist")
     for screen in ("splash", "sleep"):
         notes += _guarded(f"{screen} files", _screen_files, config.get(screen), screen)
-    if all(isinstance(config.get(key) or [], list) for key in ("playlist", "overlays")):   # (else validate() says so)
-        notes += _guarded("pet adoption", pets.adopt, config)  # before the Pet entries lose their own name
-    notes += _guarded("pet migration", pets.migrate, config)    # the old pack's cat and bunny are gone: ours instead
     notes += _guarded("pet decor", pets.migrate_decor, config)   # the pets' decor: old slot names, and what this Matrix can't show, go
     off = config.get("modules_off")
     if isinstance(off, list) and not all(_installed(modules, m) for m in off):   # a module that's no longer installed

@@ -75,7 +75,7 @@ class Room:
     scenes play on (scenes.Stage): its right edge is what her ball bounces off."""
     zzz = ZZZ
     size = MEDIUM
-    key = name = blurb = ""
+    key = name = ""
     things: tuple = ()
     bed = bowl = ("", 0, 0)
     patch = (0, 0)
@@ -208,7 +208,7 @@ class Room:
 
 class LivingRoom(Room):
     key = "living_room"
-    name, blurb = "Living room", "Floorboards, a rug, her little house and a scratching post. Clouds pass the window; stars at night."
+    name = "Living room"
     size, patch = MEDIUM, (32, 16)
     things = (("house_1", 1, 30), ("post_8", 72, 36), ("food_2", 50, 19))
     bed, bowl = ("bed_plain", 2, 46), ("bowl_a", 44, 28)
@@ -232,7 +232,7 @@ class LivingRoom(Room):
 
 class GardenRoom(Room):
     key = "big_garden"
-    name, blurb = "Big garden", "A lawn with shrubs, flower beds and stepping stones. Butterflies by day, fireflies at night."
+    name = "Big garden"
     size, patch = MEDIUM, (32, 16)
     cool, ambient = (0.6, 0.85, 1.25), 0.42
     things = (("shrubs_10", 0, 22), ("shrubs_12", 22, 21), ("shrubs_11", 72, 22), ("bonsai_3", 46, 24),
@@ -249,7 +249,7 @@ class GardenRoom(Room):
 
 class Playroom(Room):
     key = "playroom"
-    name, blurb = "Playroom", "Carpet tiles, two tall cat trees to walk behind, a little house and her carrier. Fairy lights twinkle on the wall."
+    name = "Playroom"
     size, patch = LARGE, (32, 13)
     things = (("tree_3", 0, 63), ("tree_5", 94, 63), ("carrier_1", 38, 28), ("house_4", 73, 29), ("food_5", 20, 21))
     bed, bowl = ("bed_round", 36, 62), ("bowl_c", 80, 58)
@@ -271,7 +271,7 @@ class Playroom(Room):
 
 class Oasis(Room):
     key = "oasis"
-    name, blurb = "Oasis", "Sand, palms and cacti round a pool that glints in the sun. Fireflies come out at night."
+    name = "Oasis"
     size, patch = LARGE, (64, 30)
     zzz = DEEP_ZZZ
     cool, ambient = (0.66, 0.8, 1.3), 0.3

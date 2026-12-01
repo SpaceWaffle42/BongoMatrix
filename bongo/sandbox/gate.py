@@ -148,12 +148,6 @@ def home_targets(host: str, port: int, pinned: str | None = None, own=own_addres
     return ([pinned] + [a for a in good if a != pinned] if pinned in good else good), ""
 
 
-def home_target(host: str, port: int, pinned: str | None = None, own=own_address) -> tuple[str | None, str]:
-    """The first of ``home_targets``: (address, "") or (None, why not)."""
-    addresses, why = home_targets(host, port, pinned, own)
-    return (addresses[0] if addresses else None), why
-
-
 def connect(host: str, port: int, *, check_public=True) -> socket.socket:
     """Connect to a name's first internet address (looked up once, so it can't change in between)."""
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)

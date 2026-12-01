@@ -22,6 +22,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from bongo.module import Style
 from bongo.modules.pet.art import load, missing
+from bongo.modules.pet.styles import away_now
 from bongo.pets import wearing
 
 from .common import HOURS, hm, scaled
@@ -127,7 +128,7 @@ class PetClock(Style):
         k = int((now - midnight).total_seconds() // ROLL)
         scene = visits(now.date(), self.settings["visits"] == "often", self.scene_list(now)).get(k)
         frame = {}
-        if scene:
+        if scene and not away_now(self.ctx):   # (not while it's out at a playdate)
             start = midnight + dt.timedelta(seconds=k * ROLL)
             frames = self.scene(scene, hm(start, self.settings["hours"]), now)
             i = int((now - start).total_seconds() * 1000 // STEP)

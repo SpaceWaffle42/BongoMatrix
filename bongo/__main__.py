@@ -147,8 +147,20 @@ def _start_dashboard(config, modules, live, config_path) -> None:
             threading.Thread(target=hub.run, args=(threading.Event(),), daemon=True, name="hub").start()
         except Exception as error:   # no multicast here: the Matrix works fine without the hub
             logging.info("hub not started: %s", error)
+    from bongo import playdates as visits   # pets from the household's other Matrixes come to play (bongo/playdates.py)
+
+    def household():
+        if hub is None:
+            return []
+        me = hub.me
+        return [{"id": p.id, "name": p.name, "address": p.address, "port": p.port}
+                for p in list(hub.peers.values()) if p.id != me.id and hubs.reachable(p.address, me.address)]
+    playdates = visits.Service(netname.mac_suffix(), lambda: cfg.load(config_path), pairing, directory=household,
+                               links_path=config_path.parent / "playdate-links.json")
+    visits.install(playdates)
+    threading.Thread(target=playdates.run, args=(threading.Event(),), daemon=True, name="playdates").start()
     app = create_app(modules=modules, live=live, pairing=pairing, config_path=config_path, logs=logs,
-                     network=network, hub=hub, started=started)
+                     network=network, hub=hub, started=started, playdates=playdates)
     server = _bind(config["web"]["host"], port, app, make_server)
     threading.Thread(target=server.serve_forever, daemon=True, name="dashboard").start()
     logging.info("dashboard on http://%s:%s", config["web"]["host"], port)
@@ -229,16 +241,6 @@ def keep_playing(config: dict, path, modules, live, play_config, wait: float = 1
         config = cfg.load(path)
         tidy_config(config, modules, path)
         logging.info("config reloaded")
-
-
-def remove_old_pet_art() -> None:
-    """The old pet pack's art is gone (24 Nov 2026): delete any copies, before the config is read. Never in the way of
-    starting (pets.remove_pack_files logs what it removed, and what it couldn't)."""
-    try:
-        from bongo import pets
-        pets.remove_pack_files()
-    except Exception:  # noqa: BLE001 - files in data/ must never stop the Matrix starting
-        logging.exception("old pet art: couldn't remove the pack's files")
 
 
 def main(argv=None) -> int:
@@ -381,7 +383,6 @@ def main(argv=None) -> int:
     from bongo.overlays import Overlays
     from bongo.player import play
 
-    remove_old_pet_art()
     config = cfg.load(args.config)
     for note in tidy_config(config, modules, args.config):
         logging.warning("old config: %s", note)
@@ -392,6 +393,10 @@ def main(argv=None) -> int:
             logging.info("moved %d uploaded file(s) into %s", moved, media.UPLOADED)
     except OSError as error:  # read-only checkout under the service: leave them, log why
         logging.warning("couldn't move old uploads: %s", error)
+    from bongo import panelguard
+    guard = panelguard.Guard(args.config)
+    panelguard.install(guard)
+    config["panel"] = guard.at_start()["panel"]   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
     problems = cfg.validate(config, modules)
     for problem in problems:
         logging.error(problem)
@@ -414,8 +419,12 @@ def main(argv=None) -> int:
     import threading
     live.panel_up = True
     live.beat()   # starting up doesn't count against it
+    from bongo import addons as _addons
+    _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
     sdnotify.notify("READY=1")   # systemd (Type=notify) counts the display started once its panel is up
+    guard.display_up()           # a panel settings trial asks "keep these?" from now (bongo/panelguard.py)
+    threading.Thread(target=guard.watch, args=(threading.Event(),), daemon=True, name="panel-guard").start()
     from bongo.sandbox import background
     background.attach(live, modules, lambda: cfg.load(Path(args.config)))   # the controls an imported module may use
     background.sync(config)   # ...and the background tasks of the ones switched on (each in its own child process)

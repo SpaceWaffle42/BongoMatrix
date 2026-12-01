@@ -56,6 +56,7 @@ CHECK_EVERY = 24 * 3600    # ...then once a day
 CHECK_RETRY = (15 * 60, 3600, 6 * 3600)   # after a look that failed: again this soon, then 6-hourly until one works
 AUTO_SPREAD = 30 * 60      # automatic updates: each Matrix waits a random time up to this long first, so a house full of them doesn't restart at once
 QUIET_POLL = 10 * 60       # a downloaded update waits for the sleep hours: looked at this often
+FAILED_TRIES = 3          # a version that failed before the display was restarted (git, pip) is given this many tries
 VERSION_SECONDS = 60       # how long ``running_version`` trusts what git said (the hub asks every few seconds)
 
 log = logging.getLogger("bongo.update")
@@ -438,7 +439,9 @@ def tried(newest: str, data: Path = None) -> bool:
     """This very version was tried and wouldn't start: it is never installed by itself again (a newer one is).
     Kept in a file of its own: the status file is rewritten by every later update, look or press."""
     try:
-        return json.loads(failed_path(data).read_text()).get("commit") == newest
+        kept = json.loads(failed_path(data).read_text())
+        tries = kept.get("tries", FAILED_TRIES)   # (no count: it ran and failed its health check, which is final)
+        return kept.get("commit") == newest and isinstance(tries, int) and tries >= FAILED_TRIES
     except Exception:
         last = status(data) or {}   # (nothing kept yet: what the last try said)
         return last.get("state") in ("rolled_back", "failed") and last.get("failed") == newest
@@ -454,10 +457,25 @@ def _forget_staged(data: Path = None) -> None:
     staged_path(data).unlink(missing_ok=True)
 
 
-def _remember_failed(commit: str, data: Path = None) -> None:
+def _remember_failed(commit: str, data: Path = None, counting: bool = False) -> None:
+    """Note that ``commit`` didn't go in. ``counting``: it failed before the display was restarted (git, pip: a network
+    blip or a full card says nothing about the version), so it is only counted and is offered again by itself until it
+    has failed FAILED_TRIES times. Otherwise it ran and failed its health check, which is final at once."""
     try:
-        _write(failed_path(data), {"commit": commit, "at": _now()})
-        _forget_staged(data)
+        note = {"commit": commit, "at": _now()}
+        if counting:
+            try:
+                before = json.loads(failed_path(data).read_text())
+            except Exception:
+                before = {}
+            if not isinstance(before, dict):
+                before = {}
+            if before.get("commit") == commit and "tries" not in before:
+                return   # (already final: a failed start outranks a failed download)
+            note["tries"] = before["tries"] + 1 if before.get("commit") == commit and isinstance(before.get("tries"), int) else 1
+        _write(failed_path(data), note)
+        if note.get("tries", FAILED_TRIES) >= FAILED_TRIES:
+            _forget_staged(data)
     except OSError as error:   # (a note: never a reason for the rollback to fail)
         log.info("couldn't note the failed version: %s", logged(error))
 
@@ -908,20 +926,24 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             new = cut_short[1]         # no network now: finish with what was fetched then
         if new == head and not cut_short:
             return report("up_to_date", "Already up to date", data=data, current=old)
+        restarted = bool(cut_short) and head != old   # (a cut-short update whose code is already in: the display started on it)
+        # (set again just before the display is restarted: from then on it may be running the new code)
+        ran = False   # (this commit itself was started: only then is a failure final)
         try:
             report("installing", f"Installing {new[:8]}", data=data, current=old, target=new)
             _git("reset", "--hard", "--quiet", new, repo=repo)
             _install(old if new != old else head, new, repo, pip)
             report("restarting", "Restarting the display", data=data, current=new, previous=old)
+            restarted = ran = True
             restart()
             if health():
-                _forget_staged(data)
+                _forget_staged(data)   # (staging.git itself stays: the next download fetches only what is new)
                 return report("updated", f"Updated to {new[:8]}", data=data, current=new, previous=old)
             reason = "the new version didn't start"
         except Exception as error:  # anything at all: put the old version back
             reason = why(error)
             log.info("the update to %s didn't go in: %s", new[:8], logged(error))
-        _remember_failed(new, data)   # (never tried again by itself)
+        _remember_failed(new, data, counting=not ran)   # (a start that failed: never tried again by itself)
         try:
             _git("reset", "--hard", "--quiet", old, repo=repo)
             stuck = None
@@ -930,18 +952,26 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             log.error("couldn't put the old version back: %s", logged(error))
         try:
             _install(new, old, repo, pip)
-            restart()
-        except Exception:
-            pass
+        except Exception as error:   # (no network, a full card: the old requirements stay as they are)
+            log.info("couldn't put the old requirements back: %s", logged(error))
+        if restarted:   # (the display never left the old code otherwise: nothing to restart)
+            try:
+                restart()
+            except Exception as error:
+                log.info("couldn't restart the display on the old version: %s", logged(error))
+        tried_as = {"failed": new} if ran else {}   # (a commit that never started is only counted)
+        if stuck is None and not restarted:
+            return report("failed", f"Update to {new[:8]} didn't go in: {reason}. The old version is still running", data=data,
+                          current=old)   # (no ``failed``: ``tried`` would read it as final)
         if stuck is None:
             return report("rolled_back", f"Update to {new[:8]} rolled back: {reason}", data=data,
-                          current=old, failed=new)
+                          current=old, **tried_as)
         try:
             now = _git("rev-parse", "HEAD", repo=repo)
         except Exception:
             now = None
         if now == old:   # (it never left the old version: the same trouble stopped the new one going in)
             return report("failed", f"Update to {new[:8]} failed: {reason}. The old version is still in place", data=data,
-                          current=old, failed=new)
+                          current=old, **tried_as)
         return report("failed", f"Update to {new[:8]} failed: {reason}. The old version couldn't be put back: {stuck}",
-                      data=data, current=now or new, failed=new)
+                      data=data, current=now or new, **tried_as)

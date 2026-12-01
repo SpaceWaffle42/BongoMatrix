@@ -12,7 +12,7 @@ from bongo.module import Style
 from .art import H, W, at_size, floor_pieces, lit_night, load, missing, no_art
 from bongo.pets import wearing
 
-from . import decor, places, roam
+from . import decor, places, playdate, roam
 from .scenes import BANNER_SLIDE_MS, MODES, STRIDE, TAG_RISE_MS, record_loop, stage_for
 
 # The engine's 3x5 font: tiny, and the same on every panel.
@@ -275,6 +275,11 @@ class Camera:
         return self.at
 
 
+def playdate_most() -> int:
+    from bongo.playdates import MAX_GUESTS
+    return MAX_GUESTS
+
+
 def banner_rows(t, life):
     """How many of the banner's seven rows are on screen ``t`` ms into its ``life``."""
     return round(7 * max(0.0, min(1.0, t / BANNER_SLIDE_MS, (life - t) / BANNER_SLIDE_MS)))
@@ -345,6 +350,9 @@ class _Scene(Style):
     def render(self, now):
         if self.art is None:
             return no_art(self.ctx.width, self.ctx.height, self.ctx.fonts)
+        visit = self.playdate(now)               # a playdate: visitors here, or this pet out (playdate.py)
+        if visit is not None:
+            return visit
         clock = now.timestamp() * 1000          # the place's moving things run on this, never restarting
         t, k = self.locate(now, clock)
         shot = self.timeline[k][0]
@@ -408,6 +416,126 @@ class _Scene(Style):
             x0, y0 = self.last_view
             return img.convert("RGB").crop((x0, y0, x0 + w, y0 + h))
         return fit(img.convert("RGB"), self.ctx.width, self.ctx.height, feet, tall, above)
+
+    # -- playdates (bongo/playdates.py arranges them; playdate.py plans and draws them) ----------------------------
+    def visits(self) -> dict | None:
+        """What the household's playdates are doing now (never for a dashboard preview: that shows her own home)."""
+        if self.ctx.preview:
+            return None
+        from bongo import playdates as household
+        service = household.current()
+        return service.view() if service is not None else None
+
+    def playdate(self, now):
+        """The screen during a playdate, or None for her own life as usual."""
+        v = self.visits()
+        pd = getattr(self, "pd", None)
+        if v is None:
+            self.pd = None
+            return None
+        clock = now.timestamp() * 1000
+        if v["away"]:
+            self.pd = None
+            return self.away_frame(now, clock, v["away"])
+        leaving = {peer for peer, _, _ in v["leaving"]} - {g["id"] for g in v["guests"]}   # (back again: here)
+        walking_out = pd is not None and pd.kind == "visit" and any(
+            (a.leaving and clock <= a.end) or (k in leaving and not a.leaving) for k, a in pd.actors.items())
+        self.walked_out(service_of(), leaving, pd, clock)
+        if v["guests"] or walking_out:
+            return self.visit_frame(now, clock, v["guests"], leaving)
+        home = v.get("home_at")
+        if home is not None and 0 <= clock - home * 1000 < playdate.HOME_MS + 4000:
+            if pd is None or pd.kind != ("home", home):
+                pd = self.pd = self.new_playdate(("home", home))
+                pd.homecoming(home * 1000, "host")
+            return self.show_playdate(pd, clock)
+        self.pd = None
+        return None
+
+    @staticmethod
+    def walked_out(service, leaving, pd, clock) -> None:
+        """Tells the household which visitors going home are out of this screen's door (or were never in its room),
+        so it forgets them then, not while one is still walking out (bongo/playdates.py ``walked_out``)."""
+        if service is None or not hasattr(service, "walked_out"):
+            return
+        for peer in leaving:
+            a = pd.actors.get(peer) if pd is not None and pd.kind == "visit" else None
+            if a is None or (a.leaving and clock > a.end and (pd.job is None or pd.job.kind != "replan")):
+                service.walked_out(peer)
+
+    def new_playdate(self, kind):
+        pd = playdate.Playdate(self.art, self.stage, self.place, (self.ctx.width, self.ctx.height), self.pieces["day"])
+        pd.kind = kind
+        self.camera = Camera()
+        return pd
+
+    def visit_frame(self, now, clock, guests, leaving):
+        pd = getattr(self, "pd", None)
+        if pd is None or pd.kind != "visit":
+            pd = self.pd = self.new_playdate("visit")
+            pd.roster_key = None
+            spot = self.stage.centre
+            try:                                       # she starts where her own life has her (on the floor)
+                t, k = self.locate(now, clock)
+                shot = self.timeline[k][0]
+                if not shot.perch and not pd.floor.blocked(*shot.cat):
+                    spot = tuple(shot.cat)
+            except Exception:   # noqa: BLE001 - any trouble: the middle of the floor
+                pass
+            from .scenes import Shot
+            pd.actors["host"].shots = [(clock, Shot("meow_sit", 0, spot, None, "day", (), 1.0), 1)]
+        roster = [("host", self.art)] + [(g["id"], playdate.guest_art(g["pet"]["kind"], g["pet"].get("coat", ""),
+                                                                      tuple(g["pet"].get("outfit") or ())))
+                                         for g in guests[:playdate_most()]]
+        waving = {g["id"] for g in guests if g.get("wave")}
+        key = (tuple(k for k, _ in roster), tuple(sorted(waving)), tuple(sorted(leaving & set(pd.actors))))
+        replanning = pd.job is not None and pd.job.kind == "replan"
+        if key != pd.roster_key or (not replanning and (clock > pd.until + 5000 or clock < pd.since - 1000
+                                                        or (pd.retry_at is not None and clock >= pd.retry_at))):
+            # (a new roster; or back after a long time off screen, or the clock set back: planned afresh from a
+            #  moment on, never every round that was missed; planned a slice a frame, so no frame waits for it)
+            pd.roster_key = key
+            pd.request(clock, roster, waving, leaving & set(pd.actors))
+        pd.keep_up(clock, [k for k, _ in roster])
+        return self.show_playdate(pd, clock)
+
+    def show_playdate(self, pd, clock):
+        """One frame of a playdate (or a homecoming): drawn in the whole room, then the part on screen."""
+        room = self.room("day", clock)
+        img, seen = pd.frame(room, clock, playdate.ball_of(self.art, self.stage))
+        w, h = min(self.ctx.width, img.width), min(self.ctx.height, img.height)
+        if (w, h) != img.size:
+            her = pd.group(seen, w, h)
+            if her is None:
+                view = (*window(w, h, None, room=img.size), w, h)
+            else:
+                view = (*self.camera.view(clock, her, None, (w, h), img.size), w, h)
+        else:
+            view = (0, 0, w, h)
+        self.last_view = view[:2]
+        pd.overlays(img, clock, seen, view)
+        if self.place:
+            img = img.convert("RGB")
+            self.place.front(img, clock, False)
+        x0, y0 = view[:2]
+        return img.convert("RGB").crop((x0, y0, x0 + w, y0 + h))
+
+    def away_frame(self, now, clock, matrix):
+        """Her home while she's out: empty, the Sign on the wall, and now and then a banner saying where she is."""
+        room = playdate.away_room(self.room("day", clock))
+        w, h = min(self.ctx.width, room.width), min(self.ctx.height, room.height)
+        x0 = max(0, room.width - w)                    # towards the door, where the Sign hangs
+        view = (x0, 0, w, h)
+        draw = ImageDraw.Draw(room)
+        words = "".join(c for c in f"{self.ctx.pet.name} is at {matrix}".upper() if c in FONT)[:28]
+        life = BANNER_SLIDE_MS * 2 + (w + len(words) * 4) / 12 * 1000
+        t = clock % (life + 12000)
+        if t < life:
+            from .scenes import Shot
+            below = playdate.sign_spot(room.size, None)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
+            overlay(draw, ("banner", words), t, Shot("meow_sit", 0, (0, 0), None, "day", (), 1.0), life, (x0, below, w, h))
+        self.last_view = view[:2]
+        return room.convert("RGB").crop((x0, 0, x0 + w, h))
 
     def locate(self, now, clock):
         """Where the loop is at this moment: (ms on the loop's clock, which shot)."""
@@ -577,6 +705,21 @@ class Life(_Scene):
         return sorted(picked, key=lambda m: hashlib.sha256(f"{day}{m}".encode()).digest())
 
 
+def service_of():
+    """The household's playdates (bongo/playdates.py), if this Matrix runs them."""
+    from bongo import playdates as household
+    return household.current()
+
+
+def away_now(ctx) -> bool:
+    """This Matrix's pet is out at a playdate (so it can't wander across this one's screens)."""
+    if ctx.preview:
+        return False
+    from bongo import playdates as household
+    service = household.current()
+    return bool(service is not None and service.view()["away"])
+
+
 class Wander(Style):
     """Overlay: the cat walks across whatever is playing, right to left or left to right."""
     fps = 20
@@ -591,7 +734,7 @@ class Wander(Style):
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        if self.art is None:
+        if self.art is None or away_now(self.ctx):
             return img
         path = w + 32                                   # off one edge to off the other
         gait = self.art.tuning.get("gait", {}).get("walk_right")

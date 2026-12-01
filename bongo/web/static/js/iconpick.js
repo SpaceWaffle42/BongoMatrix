@@ -4,7 +4,7 @@ import { h } from './ui.js';
 let iconSet = null;
 /** The 8x8 icons (static/icons.json, made by tools/build_icons.py): { name: { label, events, png } }. */
 export function icons() {
-  if (!iconSet) iconSet = fetch(new URL('../icons.json', import.meta.url)).then((r) => r.json()).catch(() => ({}));
+  if (!iconSet) iconSet = fetch(new URL('../icons.json', import.meta.url)).then((r) => r.json()).catch(() => { iconSet = null; return {}; });   // (a failed load is tried again next time, not kept for the whole visit)
   return iconSet;
 }
 

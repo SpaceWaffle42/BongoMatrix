@@ -1,12 +1,13 @@
 // The Pet page (/modules/pet): the Matrix's one pet. Animal, colour, name and outfits (saved with this page's own
 // Save, never with Apply to Matrix), every screen that shows it, and a preview at the panel's real size.
-// Decor (petdecor.js) furnishes its home, shown in the same preview. Pet needs and Playdates have their place here but
-// are not built yet: they can't be pressed.
+// Decor (petdecor.js) furnishes its home, shown in the same preview. Playdates (petplaydates.js): other household
+// Matrixes' pets visit. Pet needs has its place here but is not built yet: it can't be pressed.
 import { get } from './api.js';
 import { h, icon, humanize, reducedMotion, store } from './ui.js';
 import { FrameLoop } from './led.js';
 import { petPicker, effectivePet } from './petpicker.js';
 import { decorCard } from './petdecor.js';
+import { playdatesCard } from './petplaydates.js';
 import { S, go, href, moduleById, styleOf, onLeave, saveConfig, path } from './app.js';
 
 const savedPet = () => ({ kind: 'cat', ...(S.config.pet || {}) });
@@ -49,10 +50,6 @@ function comingSoon() {
         h('div', { class: 'need-bars' }, ...bar('Food', 70), ...bar('Play', 45), ...bar('Clean', 80), ...bar('Sleep', 60)),
         h('div', { class: 'row gap-s wrap' }, dead('btn', 'Feed'), dead('btn', 'Play'), dead('btn', 'Brush')),
         h('p', { class: 'tiny muted flush' }, 'The bars and buttons will appear when the switch is on.')]),
-    soonCard('Playdates', 'Coming soon',
-      "Pets from the other Matrixes in your household will be able to visit yours, by invite only.", [
-        deadSwitch('Accept household invites automatically'),
-        h('p', { class: 'tiny muted flush' }, 'Up to 3 pets on screen at once, for 30 minutes at most. Your household’s Matrixes will be listed here.')]),
   ];
 }
 
@@ -81,7 +78,8 @@ export async function render(view) {
     if (error) { picker.nameProblem(error); picker.focusName(); return; }
     save.disabled = true;
     const kept = S.config.pet?.decor;   // (the Decor card's: each pet's own home, kept whichever pet this is)
-    const ok = await saveConfig({ pet: { ...pet, ...(kept ? { decor: kept } : {}) } }, 'Pet');
+    const visits = S.config.pet?.playdates;   // (the Playdates card's settings)
+    const ok = await saveConfig({ pet: { ...pet, ...(kept ? { decor: kept } : {}), ...(visits ? { playdates: visits } : {}) } }, 'Pet');
     save.disabled = false;
     if (ok) { leaving.hidden = true; paintDirty(); paintNames(); }
   };
@@ -225,14 +223,14 @@ export async function render(view) {
   const crumbs = h('div', { class: 'row gap-s wrap' },
     h('a', { href: href('/settings'), 'data-route': '/settings', class: 'crumb' }, icon('left'), 'Settings'),
     h('span', { class: 'crumb-sep', 'aria-hidden': 'true' }, '/'),
-    h('a', { class: 'crumb', href: href('/settings') + '#modules', onclick: (ev) => { ev.preventDefault(); go('/settings'); setTimeout(() => document.getElementById('modules')?.scrollIntoView(), 50); } }, 'Modules'),
+    h('a', { class: 'crumb', href: href('/settings') + '#modules', onclick: (ev) => { if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return; ev.preventDefault(); go('/settings'); setTimeout(() => document.getElementById('modules')?.scrollIntoView(), 50); } }, 'Modules'),
     h('span', { class: 'crumb-sep', 'aria-hidden': 'true' }, '/'),
     h('h1', { class: 'h1 small-h' }, 'Pet'));
   const comeBack = back ? h('a', { class: 'btn ghost small-btn', href: href(back.to), 'data-route': back.to, onclick: () => { S.kept = true; } }, icon('left'), back.label) : null;
   view.append(h('div', { class: 'editor-head' }, crumbs, comeBack),
     h('p', { class: 'muted flush', style: 'margin:-8px 0 16px' }, 'One pet per Matrix. Everything here is shared by every Pet screen, the Pet clock and the Wander overlay. Each part saves with its own Save button.'),
     h('div', { class: 'editor-grid' },
-      h('div', { class: 'editor-form stack' }, yours, h('div', null, whereDesk, wherePhone), decor, ...comingSoon()),
+      h('div', { class: 'editor-form stack' }, yours, h('div', null, whereDesk, wherePhone), decor, playdatesCard(), ...comingSoon()),
       aside));
   paintNames(); paintRoom(); paintDirty();
   get('/api/pets').then((r) => { if (r.kinds?.length) { kinds = r.kinds; picker.setKinds(kinds); paintRoom(); paintNames(); } })

@@ -112,7 +112,7 @@ def _picture(key, which):
 # -- 1. Garden ------------------------------------------------------------------------------
 class Garden(Place):
     key = "garden"
-    name, blurb = "Garden", "A brick wall with ivy, shrubs and a flower border, a wicker basket and a terracotta dish. Butterflies by day, fireflies at night."
+    name = "Garden"
 
     def front(self, img, t, night):
         if night:
@@ -138,7 +138,7 @@ _FOAM, _FOAM_NIGHT, _GLINT = rgb("f4fbfb"), (90, 110, 140), rgb("bfe9f2")
 class Beach(Place):
     key = "beach"
     zzz = DEEP_ZZZ
-    name, blurb = "Beach", "Warm sand, a striped towel, a coconut-shell bowl, a sandcastle under an umbrella, and the tide washing in at the back."
+    name = "Beach"
 
     def sea_edge(self, t):
         return 6.0 + 1.0 * math.sin(t / 1400)
@@ -170,7 +170,7 @@ class Beach(Place):
 class Snow(Place):
     key = "snow"
     zzz = DEEP_ZZZ
-    name, blurb = "Snow day", "Fresh snow with paw prints, a snowman and pines, a knitted blanket and a steaming bowl, with snow falling."
+    name = "Snow day"
 
     def back(self, img, t, room):
         if room == "day":                                                      # steam off a full bowl
@@ -193,7 +193,7 @@ class Snow(Place):
 # -- 4. Space station -----------------------------------------------------------------------
 class Space(Place):
     key = "space"
-    name, blurb = "Space station", "Deck plates, a console with blinking lights, a glowing sleep pod, a nutrient bowl, and stars sliding past the long window."
+    name = "Space station"
 
     def back(self, img, t, room):
         night = room == "night"
@@ -219,7 +219,7 @@ _SHADE = np.clip(1 - np.hypot(_XS - 57, (_YS - 12) * 0.7) / 4.5, 0, 1)   # the a
 
 class Library(Place):
     key = "library"
-    name, blurb = "Library", "Bookshelves, a patterned rug, a velvet cushion and a brass bowl by the hearth. At night the firelight flickers across the floor."
+    name = "Library"
 
     def back(self, img, t, room):
         night = room == "night"
@@ -235,7 +235,7 @@ class Library(Place):
 # -- 6. Tatami ------------------------------------------------------------------------------
 class Tatami(Place):
     key = "tatami"
-    name, blurb = "Tatami room", "Woven tatami mats behind shoji, a scroll and a bonsai, an indigo zabuton, a ceramic bowl, and a paper lamp that glows at night."
+    name = "Tatami room"
 
     def back(self, img, t, room):
         if room == "night":                                                     # the lamp glows over the room
@@ -247,7 +247,7 @@ class Tatami(Place):
 # -- 7. Forest ------------------------------------------------------------------------------
 class Forest(Place):
     key = "forest"
-    name, blurb = "Forest floor", "Tree trunks and ferns, toadstools by a log, a leaf nest and an acorn-cup bowl. Leaves drift down by day; green fireflies at night."
+    name = "Forest floor"
 
     def front(self, img, t, night):
         if night:                                                                   # fewer, greener fireflies
@@ -267,7 +267,7 @@ class Forest(Place):
 # -- 8. Moon base ---------------------------------------------------------------------------
 class Moon(Place):
     key = "moon"
-    name, blurb = "The Moon", "Grey dust and craters, Earth hanging in the black, a pennant, a crater bed with a quilt and a tin bowl."
+    name = "The Moon"
 
     def back(self, img, t, room):
         rnd = random.Random(13)

@@ -818,6 +818,19 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .decor-tile[aria-checked="true"], .decor-tile[aria-pressed="true"] { border-color: var(--amber); color: var(--amber-hover); background: var(--amber-card); }
 .decor-tile img { display: block; width: 100%; height: 44px; object-fit: contain; image-rendering: pixelated; background: #1B1D24; }
 .decor-tile.wide img, .decor-theme img { height: auto; aspect-ratio: 64 / 13; object-fit: cover; }
+/* Playdates card (petplaydates.js) */
+.playdate-list { display: grid; gap: 0; }
+.playdate-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line-2); min-width: 0; }
+.playdate-row:first-child { border-top: 0; }
+.playdate-row .btn { flex: none; }
+.playdate-face { width: 40px; height: 32px; flex: none; object-fit: contain; image-rendering: pixelated; background: #1B1D24; display: inline-block; }
+.playdate-face.placeholder { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; color: #9AA0B4; border-radius: 6px; }
+.playdate-row .block { display: block; }
+.playdate-pin { width: 8.5em; flex: none; font-variant-numeric: tabular-nums; }
+.playdate-invite, .playdate-away { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.playdate-set { display: grid; gap: 4px; }
+.playdate-set select { max-width: 16em; }
+@media (max-width: 719.98px) { .playdate-row { flex-wrap: wrap; } .playdate-row > .grow { flex-basis: calc(100% - 50px); } }
 .decor-theme img { aspect-ratio: 2 / 1; background: #050506; }
 .decor-tile.wide[data-slot="floor"] img { aspect-ratio: 64 / 19; }
 .decor-none { display: grid; place-items: center; width: 100%; height: 44px; background: #1B1D24; color: var(--muted); font-size: 18px; }
