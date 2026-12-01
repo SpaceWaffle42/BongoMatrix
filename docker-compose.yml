@@ -1,0 +1,12 @@
+# Bongo Matrix on a Raspberry Pi with a panel attached. Start it with:  docker compose up -d --build
+services:
+  matrix:
+    build: .
+    image: bongo-matrix
+    container_name: bongo-matrix
+    restart: unless-stopped
+    privileged: true        # the panel driver needs direct access to the GPIO pins and memory
+    network_mode: host      # the dashboard on port 5000 (and 80), matrix.local and the Matrices list work as they do without Docker
+    volumes:
+      - ./data:/app/data    # settings, uploads and pairings survive a rebuild
+      - /etc/localtime:/etc/localtime:ro   # the clock shows the Pi's time zone, not UTC
