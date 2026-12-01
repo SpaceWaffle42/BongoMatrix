@@ -393,6 +393,10 @@ def main(argv=None) -> int:
             logging.info("moved %d uploaded file(s) into %s", moved, media.UPLOADED)
     except OSError as error:  # read-only checkout under the service: leave them, log why
         logging.warning("couldn't move old uploads: %s", error)
+    from bongo import panelguard
+    guard = panelguard.Guard(args.config)
+    panelguard.install(guard)
+    config["panel"] = guard.at_start()["panel"]   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
     problems = cfg.validate(config, modules)
     for problem in problems:
         logging.error(problem)
@@ -419,6 +423,8 @@ def main(argv=None) -> int:
     _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
     sdnotify.notify("READY=1")   # systemd (Type=notify) counts the display started once its panel is up
+    guard.display_up()           # a panel settings trial asks "keep these?" from now (bongo/panelguard.py)
+    threading.Thread(target=guard.watch, args=(threading.Event(),), daemon=True, name="panel-guard").start()
     from bongo.sandbox import background
     background.attach(live, modules, lambda: cfg.load(Path(args.config)))   # the controls an imported module may use
     background.sync(config)   # ...and the background tasks of the ones switched on (each in its own child process)

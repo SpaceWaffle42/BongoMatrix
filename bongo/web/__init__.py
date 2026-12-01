@@ -1652,6 +1652,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             colour_test.stop()
         return jsonify(on=colour_test.on)
 
+    # -- a way back from panel settings that blank the panel (Settings > Device > Advanced: panel) -------
+    from bongo import panelguard
+    panelguard.register(app, body, save_lock)
+
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
     @app.post("/api/restart")
     def restart_now():

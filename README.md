@@ -116,7 +116,7 @@ and every Matrix on the network is listed at `http://matrix.local`. See
 
 ### Updates
 
-The public version number is kept in `bongo/__init__.py` and bumped by hand at a release (there is no automated release process). A Matrix that updates from any branch other than `main` adds the branch to the number it shows: `v1.0.0.cat_tree`. Builds from before the public numbering stamped `3.x`; those count as older than `1.0.0`. An older hub (the 3.x numbering) therefore sees v1 Matrices as older, and shows "update available" for them until it is updated.
+The public version number is kept in `bongo/__init__.py` and bumped by every merge request with `python tools/bump_version.py major|minor|patch` following Semantic Versioning (`MAJOR.MINOR.PATCH`: major for a breaking change, minor for new backward-compatible functionality, patch for a backward-compatible fix). A Matrix that updates from any branch other than `main` adds the branch to the number it shows: `v1.0.0.cat_tree`. Builds from before the public numbering stamped `3.x`; those count as older than `1.0.0`. An older hub (the 3.x numbering) therefore sees v1 Matrices as older, and shows "update available" for them until it is updated.
 
 Settings → Software shows the running version (its label: `v1.0.0`, or `v1.0.0.<branch>` when updates come from a branch other than `main`, with the date and short id of the commit), checks for a new one and pulls it. The
 display service can only write to `data/`, so it never replaces its own code: it leaves a

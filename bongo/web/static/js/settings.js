@@ -293,6 +293,7 @@ function deviceCard() {
       panel: { ...c.panel, brightness }, web: { hub_picture: hubPic.checked, badge: badge.value || null }, power_notice: notice.checked }, 'Device settings');
   };
   return h('section', { class: 'card stack', 'aria-label': 'Device' }, h('h2', { class: 'h2' }, 'Device'),
+    panelGuardBar(),
     h('label', { class: 'field-col', for: 'set-name' }, 'Display name', name, where),
     h('label', { class: 'field-col', for: 'set-tz' }, 'Time zone', tz,
       here && here !== tz.value ? h('button', { type: 'button', class: 'link small left', onclick: () => { tz.value = here; } }, `Use this browser's: ${here}`) : null),
@@ -307,99 +308,246 @@ function deviceCard() {
     h('p', { class: 'muted tiny flush' }, 'Shows "Back after a power cut" on the panel for 10 seconds when the Matrix starts again after losing power. '
       + "Off by default: if it's switched off at the wall every night, you'd see it every morning. Logs notes it either way."),
     h('div', { class: 'row end' }, save),
-    panelTimingBox(),
-    colourOrderBox(),
+    advancedPanelBox(),
     restartBox());
 }
 
-/** Advanced: colour order. A panel whose red, green and blue come out swapped: while this is open the panel shows a red,
- *  a green and a blue bar (asked for again every 30 s, and it goes by itself if the page closes). The order is read once
- *  when the display starts, so a change waits for a restart. */
-function colourOrderBox() {
-  const p = S.config.panel || {};
-  const ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
-  const sel = h('select', { class: 'input', id: 'set-colour-order' },
-    ORDERS.map((v) => h('option', { value: v, selected: v === (p.rgb_sequence || 'RGB') ? '' : null }, v === 'RGB' ? 'RGB (normal)' : v)));
-  const note = h('p', { class: 'small flush warn', role: 'status', hidden: true });
-  const save = h('button', { type: 'button', class: 'btn primary' }, 'Save colour order');
-  const details = h('details', { class: 'item-more' });
-  let timer = null;
-  const ask = (on) => post('/api/panel/colour-test', { on }).catch(() => {});
-  const stop = () => { clearInterval(timer); timer = null; ask(false); };
-  details.addEventListener('toggle', () => {
-    if (details.open) { ask(true); timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000); } else if (timer) stop();
-  });
-  const hide = () => { if (timer) stop(); };
-  addEventListener('pagehide', hide);
-  onLeave(() => { removeEventListener('pagehide', hide); hide(); });
-  // Preview colours: the bars again, now (after a restart the panel starts without them, and the box asks only every 30 s)
-  const preview = h('button', { type: 'button', class: 'btn' }, 'Preview colours');
-  const show = async () => {
-    preview.disabled = true;
-    try {
-      await post('/api/panel/colour-test', { on: true });
-      if (!timer) timer = setInterval(() => (details.isConnected ? ask(true) : stop()), 30000);
-      toast('Showing red, green and blue bars on the panel.', 'success', 3000);
-    } catch (error) { fail("Couldn't show the colour bars")(error); }
-    preview.disabled = false;
+/* Advanced: panel. Every setting the display reads when it starts, in one closed box (bongo/panelguard.py is the way back). */
+const PANEL_DEFAULTS = { rows: 32, cols: 64, chain_length: 1, parallel: 1, hardware_mapping: 'adafruit-hat-pwm', gpio_slowdown: 4, limit_refresh: 0, rgb_sequence: 'RGB' };
+const PANEL_RISK = { rows: 'Rows', cols: 'Columns', chain_length: 'Chained panels', parallel: 'Parallel chains', hardware_mapping: 'Hardware mapping' };
+const PANEL_RANGES = { rows: [8, 128], cols: [8, 256], chain_length: [1, 8], parallel: [1, 3] };
+const PANEL_MAPPINGS = ['adafruit-hat-pwm', 'adafruit-hat', 'regular', 'regular-pi1', 'classic', 'classic-pi1'];
+const panelLine = (o) => Object.entries(o || {}).map(([k, v]) => `${PANEL_RISK[k] || k} ${v}`).join(', ');
+const BOX = 'border:1px solid var(--amber);background:var(--amber-card);padding:12px 14px';
+
+/** After a restart with a new size or mapping: "Keep these panel settings?" for a minute, and a note when the Matrix went back. */
+function panelGuardBar() {
+  const bar = h('div', { class: 'stack-s' });
+  let state = null, tick = null, left = 0, asked = 0, leaving = false, secsEl = null, fillEl = null;
+  const stop = () => { clearInterval(tick); tick = null; };
+  const reload = () => {   // wait until the display has gone and come back, then reload (the same wait as Restart)
+    const t0 = Date.now();
+    let gone = false;
+    const poll = async () => {
+      try {
+        const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        if (!r.ok) throw new Error(r.status);
+        if (gone || Date.now() - t0 > 8000) { location.reload(); return; }
+      } catch { gone = true; }
+      if (Date.now() - t0 < 180000) setTimeout(poll, 3000);
+    };
+    setTimeout(poll, 2000);
   };
-  preview.onclick = show;
-  save.onclick = async () => {
-    const was = S.config.panel || {};
-    const changed = sel.value !== (was.rgb_sequence || 'RGB');
-    save.disabled = true;
-    const ok = await saveConfig({ panel: { ...was, rgb_sequence: sel.value } }, 'Colour order');
-    save.disabled = false;
-    if (ok) ask(true);   // the bars again, as the panel is now
-    if (ok && changed) {
-      note.textContent = 'Saved. It needs a restart to take effect: open Restart below and choose "Restart the display". The bars will then show in the new order.';
-      note.hidden = false;
+  const act = async (url, busy, then) => {
+    busy.forEach((b) => { b.disabled = true; });
+    try {
+      const res = await post(url, {});
+      if (res && res.ok === false) {   // another tab or the Matrix's own clock decided first: look, then say what happened
+        await poll();
+        if (state?.reverted && !state.trial) { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'The Matrix has already gone back to the earlier panel settings. This page reconnects when the display is back.')); reload(); }
+        else toast('That was already decided.');
+        return;
+      }
+      then?.();
+    } catch (e) { toast(e.message || 'That did not work.', 'error'); busy.forEach((b) => { b.disabled = false; }); }
+  };
+  const render = () => {
+    if (leaving) return;
+    bar.replaceChildren();
+    secsEl = fillEl = null;
+    if (state?.trial) {
+      const keep = h('button', { type: 'button', class: 'btn primary' }, 'Keep them');
+      const back = h('button', { type: 'button', class: 'btn danger-btn' }, 'Go back now');
+      const secs = h('span', { class: 'mono' }, left == null ? '' : `${left} s`);
+      const fill = h('div', { class: 'progress-fill', style: `width:${Math.max(0, Math.min(100, ((left ?? 0) / 60) * 100))}%` });
+      secsEl = secs; fillEl = fill;
+      keep.onclick = () => act('/api/panel/keep', [keep, back], () => { state = { ...state, trial: null }; stop(); render(); toast('Panel settings kept.'); });
+      back.onclick = () => act('/api/panel/back', [keep, back], () => { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'Going back to the earlier panel settings. This page reconnects when the display is back.')); reload(); });
+      bar.append(h('div', { class: 'stack-s', style: BOX, role: 'group', 'aria-label': 'Keep these panel settings?' },
+        h('div', { class: 'row between' }, h('strong', { role: 'status', 'aria-live': 'polite' }, 'Keep these panel settings?'), secs),
+        h('div', { class: 'progress-track', 'aria-hidden': 'true' }, fill),
+        h('p', { class: 'muted small flush' }, `Now running: ${panelLine(state.trial.trying)}. Can you see the Matrix showing the picture correctly? If you do nothing, it goes back to: ${panelLine(state.trial.was && Object.fromEntries(Object.keys(PANEL_RISK).map((k) => [k, state.trial.was[k]])))}.`),
+        h('div', { class: 'row end wrap' }, back, keep)));
+    } else if (state?.reverted) {
+      const r = state.reverted;
+      const restore = h('button', { type: 'button', class: 'btn primary' }, 'Restore last working settings');
+      const dismiss = h('button', { type: 'button', class: 'btn ghost' }, 'Dismiss');
+      dismiss.onclick = () => act('/api/panel/dismiss', [dismiss, restore], () => { state = { ...state, reverted: null }; render(); });
+      restore.onclick = () => act('/api/panel/restore', [dismiss, restore], () => { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'Restoring the last working panel settings. This page reconnects when the display is back.')); reload(); });
+      bar.append(h('div', { class: 'stack-s', style: BOX, role: 'group', 'aria-label': 'The Matrix went back to its last working panel settings' },
+        h('strong', null, 'The Matrix went back to its last working panel settings'),
+        h('p', { class: 'muted small flush' }, `${panelLine(r.tried)} ${r.why ? `(${r.why})` : ''}. They are not in use. Change them again below to try once more.`),
+        state.can_restore ? h('div', { class: 'row end wrap' }, dismiss, restore) : h('div', { class: 'row end wrap' }, dismiss)));
     }
   };
-  details.append(
-    h('summary', null, 'Advanced: colour order'),
-    h('div', { class: 'stack-s' },
-      h('p', { class: 'muted tiny flush' }, 'While this is open the panel shows a red, a green and a blue bar, left to right. If they come out in other colours, pick another order, save and restart the display, then look again. Most panels are RGB.'),
-      h('label', { class: 'field-col', for: 'set-colour-order' }, 'Colour order', sel),
-      note,
-      h('div', { class: 'row end gap-s wrap' }, preview, save)));
-  return details;
+  const poll = async () => {
+    try { state = await get('/api/panel/guard'); } catch { return; }
+    left = state.trial ? state.trial.left : null;
+    render();
+    stop();
+    if (state.trial && left != null) {
+      asked = Date.now();
+      tick = setInterval(() => {
+        if (!bar.isConnected) { stop(); return; }
+        left = Math.max(0, left - 1);
+        if (left === 0) {   // the Matrix puts the earlier settings back and restarts the display: wait for it, then reload
+          leaving = true; stop();
+          bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'Not kept in time. Going back to the earlier panel settings. This page reconnects when the display is back.'));
+          reload();
+          return;
+        }
+        if (secsEl) secsEl.textContent = `${left} s`;   // (only the numbers change: the buttons are not rebuilt under a finger)
+        if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (left / 60) * 100))}%`;
+        if (Date.now() - asked > 10000) { stop(); poll(); }   // (look again now and then: this page's clock and the Matrix's drift)
+      }, 1000);
+    } else if (state.trial) {   // the display is still coming up, so the question has not started: look again shortly
+      setTimeout(() => { if (bar.isConnected) poll(); }, 3000);
+    }
+  };
+  poll();
+  onLeave(stop);
+  return bar;
 }
 
-/** Advanced: how the panel is driven. Both settings are read once when the display starts, so a change waits
- *  for a restart; saving says so. */
-function panelTimingBox() {
-  const p = S.config.panel || {};
+/** Advanced: panel. Size and wiring, timing and colour order. All are read once when the display starts, so a change waits
+ *  for a restart. A size or mapping change asks first (a wrong one can blank the panel) and then has to be kept. */
+function advancedPanelBox() {
+  const p = { ...PANEL_DEFAULTS, ...(S.config.panel || {}) };
+  let running = { ...p };   // what the display is running now (the page asks the Matrix; until it answers, what is saved)
+  const nowLines = [];
+  const show = (key, text) => { const el = h('span', { class: 'muted tiny' }, 'Running now: ', h('b', { class: 'mono' }, text ?? '')); nowLines.push([key, el]); return el; };
+  const number = (key, label) => h('div', { class: 'field-col' },
+    h('label', { for: `set-${key}` }, label),
+    h('input', { class: 'input', id: `set-${key}`, type: 'number', inputmode: 'numeric', min: PANEL_RANGES[key][0], max: PANEL_RANGES[key][1], step: 1, value: p[key] }),
+    show(key, p[key]));
+  const mappings = PANEL_MAPPINGS.includes(p.hardware_mapping) ? PANEL_MAPPINGS : [p.hardware_mapping, ...PANEL_MAPPINGS];
+  const mapping = h('select', { class: 'input', id: 'set-mapping' }, mappings.map((m) => h('option', { value: m, selected: m === p.hardware_mapping ? '' : null }, m)));
   const SLOW = { 0: '0 · none', 1: '1 · Pi Zero, Pi 2', 2: '2 · Pi Zero 2, Pi 3', 3: '3', 4: '4 · Pi 4', 5: '5' };
   const slow = h('select', { class: 'input', id: 'set-slowdown' },
-    Object.entries(SLOW).map(([v, label]) => h('option', { value: v, selected: Number(v) === (p.gpio_slowdown ?? 4) ? '' : null }, label)));
-  const limit = h('input', { class: 'input', id: 'set-refresh', type: 'number', inputmode: 'numeric', min: 0, max: 1000, step: 10,
-    value: p.limit_refresh || '', placeholder: 'No limit' });
+    Object.entries(SLOW).map(([v, label]) => h('option', { value: v, selected: Number(v) === p.gpio_slowdown ? '' : null }, label)));
+  const limit = h('input', { class: 'input', id: 'set-refresh', type: 'number', inputmode: 'numeric', min: 0, max: 1000, step: 10, value: p.limit_refresh || '', placeholder: 'No limit' });
+  const ORDERS = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
+  const order = h('select', { class: 'input', id: 'set-colour-order' },
+    ORDERS.map((v) => h('option', { value: v, selected: v === p.rgb_sequence ? '' : null }, v === 'RGB' ? 'RGB (normal)' : v)));
+  const fields = { rows: number('rows', 'Rows'), cols: number('cols', 'Columns'), chain_length: number('chain_length', 'Chained panels'), parallel: number('parallel', 'Parallel chains') };
+  const input = (key) => fields[key].querySelector('input');
   const note = h('p', { class: 'small flush warn', role: 'status', hidden: true });
-  const save = h('button', { type: 'button', class: 'btn primary' }, 'Save panel timing');
-  save.onclick = async () => {
-    const hz = limit.value.trim() === '' ? 0 : Number(limit.value);
-    if (!Number.isInteger(hz) || hz < 0 || hz > 1000) { toast('Refresh rate limit: a whole number from 0 to 1000 (0 or empty for no limit).', 'error'); limit.focus(); return; }
-    const was = S.config.panel || {};
-    const changed = Number(slow.value) !== (was.gpio_slowdown ?? 4) || hz !== (was.limit_refresh || 0);
-    save.disabled = true;
-    const ok = await saveConfig({ panel: { ...was, gpio_slowdown: Number(slow.value), limit_refresh: hz } }, 'Panel timing');
-    save.disabled = false;
-    if (ok && changed) {
-      note.textContent = 'Saved. These settings need a restart to take effect: open Restart below and choose "Restart the display".';
-      note.hidden = false;
-    }
+  const ask = h('div', { class: 'stack-s', style: BOX, role: 'alertdialog', 'aria-label': 'Change the panel size?', hidden: true });
+  const save = h('button', { type: 'button', class: 'btn primary' }, 'Save panel settings');
+  const reset = h('button', { type: 'button', class: 'btn ghost' }, 'Reset to defaults');
+  const bars = h('button', { type: 'button', class: 'btn' }, 'Show red, green, blue bars');
+  const details = h('details', { class: 'item-more' });
+
+  // the bars: while shown, asked for again every 30 s; they go by themselves if the page closes
+  let timer = null;
+  const barsAsk = (on) => post('/api/panel/colour-test', { on }).catch(() => {});
+  const barsOff = () => { if (timer) { clearInterval(timer); timer = null; barsAsk(false); } bars.textContent = 'Show red, green, blue bars'; };
+  bars.onclick = () => {
+    if (timer) { barsOff(); return; }
+    barsAsk(true);
+    timer = setInterval(() => (details.isConnected ? barsAsk(true) : barsOff()), 30000);
+    bars.textContent = 'Hide the bars';
   };
-  return h('details', { class: 'item-more' },
-    h('summary', null, 'Advanced: panel timing'),
+  details.addEventListener('toggle', () => { if (!details.open) barsOff(); });
+  addEventListener('pagehide', barsOff);
+  onLeave(() => { removeEventListener('pagehide', barsOff); barsOff(); });
+
+  // what the display is really running (not just what is saved)
+  get('/api/panel/guard').then((g) => {
+    running = { ...running, ...(g.running || {}) };
+    for (const [key, el] of nowLines) el.querySelector('b').textContent = String(running[key]);
+  }).catch(() => {});
+
+  const read = () => {
+    const out = { hardware_mapping: mapping.value, gpio_slowdown: Number(slow.value), rgb_sequence: order.value };
+    for (const key of Object.keys(PANEL_RANGES)) {
+      const raw = input(key).value.trim(), n = Number(raw), [lo, hi] = PANEL_RANGES[key];
+      if (raw === '' || !Number.isInteger(n) || n < lo || n > hi) { toast(`${PANEL_RISK[key]}: a whole number from ${lo} to ${hi}.`, 'error'); input(key).focus(); return null; }
+      out[key] = n;
+    }
+    const hz = limit.value.trim() === '' ? 0 : Number(limit.value);
+    if (!Number.isInteger(hz) || hz < 0 || hz > 1000) { toast('Refresh rate limit: a whole number from 0 to 1000 (0 or empty for no limit).', 'error'); limit.focus(); return null; }
+    out.limit_refresh = hz;
+    if (out.cols * out.chain_length < 32 || out.rows * out.parallel < 16) { toast('The whole display must be at least 32 pixels wide and 16 high (columns x chained panels, rows x parallel chains).', 'error'); input('cols').focus(); return null; }
+    return out;
+  };
+  const restartThenReload = async () => {
+    await post('/api/restart', { what: 'display' });
+    const t0 = Date.now();
+    let gone = false;
+    const poll = async () => {
+      try {
+        const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        if (!r.ok) throw new Error(r.status);
+        if (gone || Date.now() - t0 > 8000) { location.reload(); return; }
+      } catch { gone = true; }
+      if (Date.now() - t0 < 180000) setTimeout(poll, 3000);
+    };
+    setTimeout(poll, 2000);
+  };
+  const commit = async (want, restart) => {
+    const was = S.config.panel || {};
+    save.disabled = true;
+    const ok = await saveConfig({ panel: { ...was, ...want } }, 'Panel settings');
+    save.disabled = false;
+    if (!ok) return false;
+    if (timer) barsAsk(true);   // the bars again, as the panel is now (from main's colour-order box)
+    const pending = Object.keys(want).some((k) => want[k] !== (running[k] ?? PANEL_DEFAULTS[k]));
+    if (restart) {
+      note.className = 'small flush warn'; note.textContent = 'Saved. Restarting the display. This page reconnects when it is back, and then asks you to keep the new settings.'; note.hidden = false;
+      try { await restartThenReload(); } catch (e) { note.className = 'small flush danger'; note.textContent = e.message; }
+    } else if (pending) {
+      note.className = 'small flush warn'; note.textContent = 'Saved. These settings need a restart to take effect: open Restart below and choose "Restart the display".'; note.hidden = false;
+    }
+    return true;
+  };
+  const markChanged = () => {
+    for (const key of Object.keys(PANEL_RANGES)) input(key).classList.toggle('changed', Number(input(key).value) !== Number(running[key]));
+    mapping.classList.toggle('changed', mapping.value !== running.hardware_mapping);
+  };
+  [...Object.keys(PANEL_RANGES).map(input), mapping].forEach((el) => el.addEventListener('input', markChanged));
+  save.onclick = () => {
+    const want = read();
+    if (!want) return;
+    note.hidden = true;
+    const risky = Object.keys(PANEL_RISK).filter((k) => want[k] !== (S.config.panel?.[k] ?? PANEL_DEFAULTS[k]));
+    if (!risky.length) { commit(want, false); return; }
+    const yes = h('button', { type: 'button', class: 'btn primary' }, 'Save and restart the display');
+    const no = h('button', { type: 'button', class: 'btn ghost' }, 'Cancel');
+    no.onclick = () => { ask.hidden = true; save.disabled = false; save.focus(); };
+    yes.onclick = async () => { yes.disabled = no.disabled = true; await commit(want, true); };
+    ask.replaceChildren(
+      h('strong', null, risky.includes('hardware_mapping') ? 'Change the panel size or mapping?' : 'Change the panel size?'),
+      ...risky.map((k) => h('div', { class: 'row between' }, h('span', null, PANEL_RISK[k]), h('span', { class: 'mono' }, `${S.config.panel?.[k] ?? PANEL_DEFAULTS[k]} → ${want[k]}`))),
+      h('p', { class: 'small flush warn' }, 'A wrong size or mapping can leave the panel blank. If that happens, the Matrix goes back to the last settings that worked, and this page stays reachable.'),
+      h('div', { class: 'row end wrap' }, no, yes));
+    ask.hidden = false; save.disabled = true; yes.focus();
+  };
+  reset.onclick = () => {
+    for (const key of Object.keys(PANEL_RANGES)) input(key).value = PANEL_DEFAULTS[key];
+    mapping.value = PANEL_DEFAULTS.hardware_mapping; slow.value = String(PANEL_DEFAULTS.gpio_slowdown); limit.value = ''; order.value = PANEL_DEFAULTS.rgb_sequence;
+    markChanged();
+  };
+  const group = (title, ...kids) => h('div', { class: 'stack-s' }, h('p', { class: 'small flush strong' }, title), ...kids);
+  details.append(
+    h('summary', null, 'Advanced: panel'),
     h('div', { class: 'stack-s' },
-      h('p', { class: 'muted tiny flush' }, 'For a panel that flickers or shows garbage. Changes here need a restart of the display to take effect.'),
-      h('label', { class: 'field-col', for: 'set-slowdown' }, 'GPIO slowdown', slow),
-      h('p', { class: 'muted tiny flush' }, 'How much the Matrix slows its signals for the panel. Too high and the panel refreshes slowly, which shows as flicker; too low and it shows garbage. Go down one step at a time.'),
-      h('label', { class: 'field-col', for: 'set-refresh' }, 'Refresh rate limit (Hz)', limit),
-      h('p', { class: 'muted tiny flush' }, 'Holds the panel to a steady refresh rate. Leave empty for no limit. If the flicker is uneven, try 120, then lower.'),
+      h('p', { class: 'muted tiny flush' }, 'Read once when the display starts, so a change needs a restart. A wrong size or mapping can leave the panel blank.'),
+      group('Size and wiring',
+        h('div', { class: 'row wrap', style: 'align-items:flex-start' }, fields.rows, fields.cols, fields.chain_length, fields.parallel),
+        h('div', { class: 'field-col' }, h('label', { for: 'set-mapping' }, 'Hardware mapping'), mapping, show('hardware_mapping', p.hardware_mapping))),
+      group('Timing',
+        h('div', { class: 'row wrap', style: 'align-items:flex-start' },
+          h('div', { class: 'field-col' }, h('label', { for: 'set-slowdown' }, 'GPIO slowdown'), slow, show('gpio_slowdown', p.gpio_slowdown)),
+          h('div', { class: 'field-col' }, h('label', { for: 'set-refresh' }, 'Refresh rate limit (Hz)'), limit, show('limit_refresh', p.limit_refresh || 'none'))),
+        h('p', { class: 'muted tiny flush' }, 'Too high a slowdown refreshes slowly, which shows as flicker; too low shows garbage. Go down one step at a time. A refresh limit holds the panel to a steady rate: leave it empty for none, or try 120, then lower.')),
+      group('Colour order',
+        h('div', { class: 'row wrap' }, h('div', { class: 'field-col' }, h('label', { for: 'set-colour-order' }, 'Colour order'), order, show('rgb_sequence', p.rgb_sequence)), bars),
+        h('p', { class: 'muted tiny flush' }, 'The bars show a red, a green and a blue one, left to right. If they come out in other colours, pick another order, save and restart, then look again. Most panels are RGB.')),
+      ask,
       note,
-      h('div', { class: 'row end' }, save)));
+      h('div', { class: 'row end wrap' }, reset, save)));
+  return details;
 }
 
 /** Every module, with an On/Off switch like the playlist's. Off: its screens are skipped in the playlist and
