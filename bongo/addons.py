@@ -144,12 +144,40 @@ def apply_home(module_id: str, info: dict | None) -> None:
     gates.gate().set_home(module_id, host, port)
 
 
+def repair() -> None:
+    """An install the power cut off: ``.<id>-old`` is the version an install set aside. If the module list still
+    names that version (the new code's manifest says another), it goes back; if the list already names the
+    new one, or no module has the id, the leftover goes."""
+    if not JOBS:   # the display has just started: an import left unfinished by the last run can't be finished now
+        shutil.rmtree(DATA / "module-staging", ignore_errors=True)
+    try:
+        leftovers = [p for p in folder().iterdir() if p.name.startswith(".") and p.name.endswith("-old")]
+    except OSError:
+        return
+    have = installed()
+    for old in leftovers:
+        module_id = old.name[1:-4]
+        target = folder() / module_id
+        try:
+            named = str((have.get(module_id) or {}).get("version", "")).strip()
+            try:
+                now = str(json.loads((target / MANIFEST).read_text()).get("version")).strip()
+            except (OSError, ValueError, AttributeError):
+                now = None
+            if module_id in have and now != named:
+                shutil.rmtree(target, ignore_errors=True)
+                if not target.exists():
+                    old.rename(target)
+                    log.warning("module %s: an install that didn't finish was undone", module_id)
+                    continue
+            shutil.rmtree(old, ignore_errors=True)
+        except Exception as error:   # noqa: BLE001 - start-up: one module's odd entry never stops the others (or the display)
+            log.warning("module %s: couldn't tidy a half-finished install: %s", module_id, error)
+
+
 def register(modules: dict) -> None:
     """Add every installed module to ``modules`` (from its description: nothing of it runs until it's played)."""
     from bongo.sandbox import remote
-
-    if not JOBS:   # the display has just started: an import left unfinished by the last run can't be finished now
-        shutil.rmtree(DATA / "module-staging", ignore_errors=True)
 
     for module_id, info in installed().items():
         if module_id in modules and not getattr(modules[module_id], "_imported", False):
@@ -812,6 +840,8 @@ def install(token: str, modules: dict) -> dict:
         target = folder() / module_id
         old = target.with_name(f".{module_id}-old")
         aside = False                                  # this install moved the version that was there aside
+        saved = False                                  # the module list now names this version
+        adopted, before = False, None                  # its own settings were rewritten, and what they were
         try:
             from bongo import abilities
             from bongo.sandbox import background
@@ -823,7 +853,6 @@ def install(token: str, modules: dict) -> dict:
                 target.rename(old)
                 aside = True
             shutil.move(str(job.dir), target)
-            shutil.rmtree(old, ignore_errors=True)
             info = {**job.manifest, "source": job.origin, "described": job.described,
                     "installed": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                     "uid": have.get("uid") or free_uid(state), "only_listed": have.get("only_listed", True)}
@@ -837,8 +866,12 @@ def install(token: str, modules: dict) -> dict:
                 from bongo import private
                 private.forget(module_id)
                 abilities.STORE.forget(module_id)
+            before = abilities.STORE.snapshot(module_id)
+            adopted = True
             abilities.STORE.adopt(module_id, info.get("abilities") or {})
             save_state(state)
+            saved = True                               # (the version that was there is let go of only now: until the list
+            shutil.rmtree(old, ignore_errors=True)     # is saved, a full card puts it back)
             if job._secret and (job.origin or {}).get("kind") == "gitlab":
                 from bongo import linkfetch           # its project's access token, for its updates (bongo/private.py)
                 linkfetch.keep_token(job.origin, job._secret)
@@ -849,11 +882,15 @@ def install(token: str, modules: dict) -> dict:
             # taken in one go), and changes to it are made one at a time here
             modules[module_id] = module
         except BaseException:
-            if aside and old.exists():                 # the move didn't finish: the version that was there goes back
-                if target.exists() and job.dir.is_dir():
+            if not saved:                              # the list doesn't name the new version: the one that was there goes back
+                if adopted:
+                    abilities.STORE.restore(module_id, before)   # (and its settings as they were)
+                if aside and old.exists():
                     shutil.rmtree(target, ignore_errors=True)
-                if not target.exists():
-                    old.rename(target)
+                    if not target.exists():
+                        old.rename(target)
+                elif not aside and not have:
+                    shutil.rmtree(target, ignore_errors=True)   # (a first install that didn't finish leaves no folder)
             job.state = "ready" if job.dir.is_dir() else "failed"
             raise
         job.state = "installed"                        # kept (not dropped) so a late second press is told so

@@ -415,6 +415,8 @@ def main(argv=None) -> int:
     import threading
     live.panel_up = True
     live.beat()   # starting up doesn't count against it
+    from bongo import addons as _addons
+    _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
     sdnotify.notify("READY=1")   # systemd (Type=notify) counts the display started once its panel is up
     from bongo.sandbox import background
