@@ -225,7 +225,7 @@ export async function render(view) {
   const crumbs = h('div', { class: 'row gap-s wrap' },
     h('a', { href: href('/settings'), 'data-route': '/settings', class: 'crumb' }, icon('left'), 'Settings'),
     h('span', { class: 'crumb-sep', 'aria-hidden': 'true' }, '/'),
-    h('a', { class: 'crumb', href: href('/settings') + '#modules', onclick: (ev) => { ev.preventDefault(); go('/settings'); setTimeout(() => document.getElementById('modules')?.scrollIntoView(), 50); } }, 'Modules'),
+    h('a', { class: 'crumb', href: href('/settings') + '#modules', onclick: (ev) => { if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return; ev.preventDefault(); go('/settings'); setTimeout(() => document.getElementById('modules')?.scrollIntoView(), 50); } }, 'Modules'),
     h('span', { class: 'crumb-sep', 'aria-hidden': 'true' }, '/'),
     h('h1', { class: 'h1 small-h' }, 'Pet'));
   const comeBack = back ? h('a', { class: 'btn ghost small-btn', href: href(back.to), 'data-route': back.to, onclick: () => { S.kept = true; } }, icon('left'), back.label) : null;

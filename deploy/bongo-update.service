@@ -11,4 +11,5 @@ Type=oneshot
 User=root
 WorkingDirectory=/home/admin/matrix
 ExecStart=/home/admin/matrix/venv/bin/python -m bongo update --apply
-TimeoutStartSec=20min
+# apply()'s worst case: fetch 2 min, pip 15 min, restart 5 min, health check up to 6 min, then the same rollback (pip, restart)
+TimeoutStartSec=60min

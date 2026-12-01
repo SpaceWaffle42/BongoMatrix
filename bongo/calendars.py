@@ -374,13 +374,6 @@ def _write_cache(state: dict) -> None:
         log.warning("couldn't save the calendar cache: %s", type(error).__name__)
 
 
-def _reset_for_tests() -> None:
-    global _cache
-    with _lock:
-        _cache = None
-        _queued.clear()
-
-
 # -- what the Calendar screens show -------------------------------------------------------------
 
 ICON_MODES = ("guess", "one", "none")
