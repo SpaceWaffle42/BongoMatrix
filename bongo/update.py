@@ -601,6 +601,16 @@ def report(state: str, message: str, data: Path = None, **extra) -> dict:
 
 
 def _write(path: Path, what: dict) -> None:
+    """``_put``, saying in the log when the card won't take it (full, read-only): the error still goes on up, so an
+    update that can't write its status ends as before, and the resume at the next display start picks it up."""
+    try:
+        _put(path, what)
+    except OSError as error:
+        log.warning("couldn't write %s: %s", path.name, error.strerror or type(error).__name__)   # (never the path or the text)
+        raise
+
+
+def _put(path: Path, what: dict) -> None:
     """Put a small file in place whole, and on the card for good: after a power cut the status file is all the
     updater has to go on (``unfinished``). Each writer has a temporary file of its own: the daily look, Check for
     updates and the updater can write at the same moment, and with one shared name the second found it gone."""
