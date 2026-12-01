@@ -144,18 +144,21 @@ def sheet(kind: str = "cat", coat: str = "") -> Image.Image:
 @lru_cache(maxsize=len(ORDER) + 16)   # every kind (and a few coats or outfits besides)
 def load(kind: str = "cat", coat: str = "", outfits: tuple = (), decor: tuple = ()) -> Art:
     """The art for one pet (bongo/pets.py): ``<kind>.json``, the coat's atlas, and the outfits
-    she's wearing (collar, Santa hat...: names from ``<kind>.json``; unknown ones are ignored).
+    she's wearing (collar, Santa hat...: names from ``<kind>.json``; unknown ones are ignored; one its
+    ``outfit_hidden_by`` says another worn piece takes off is left off).
     ``decor`` (Pet.decor): her own home furnished as chosen on the Decor card (decor.py); () is her own home."""
     if decor:
         return furnished(load(kind, coat, outfits), kind, decor)
     index, atlas = _index(kind), sheet(kind, coat)
     crop = lambda r: atlas.crop((r[0], r[1], r[0] + r[2], r[1] + r[3]))
     airborne = set(index.get("airborne", ()))
+    worn = [o for o in outfits if o in index.get("outfits", {})]
+    hidden_by = index.get("outfit_hidden_by", {})   # a piece another one takes off (Zorp's bobble under a hat)
+    worn = [o for o in worn if not set(hidden_by.get(o, ())) & set(worn)]
     animations = {}
     for tag, frames in index["animations"].items():
         raw = [Frame(crop(f), f[4], f[5], f[6]) for f in frames]
         placed = aloft(raw) if tag in airborne else [grounded(f) for f in raw]
-        worn = [o for o in outfits if o in index.get("outfits", {})]
         if worn:
             under = set(index.get("outfit_under", ()))
             placed = [dressed(kind, f, f.dy - r.dy, [(index["outfits"][o].get(c), o in under) for o in worn])
