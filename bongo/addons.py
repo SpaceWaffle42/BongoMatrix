@@ -60,7 +60,9 @@ TOO_WIDE = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "co.nz", "co.jp", "c
             "surge.sh", "neocities.org", "000webhostapp.com", "duckdns.org", "no-ip.org", "dyndns.org",
             "ngrok.app", "ngrok.dev", "loca.lt", "serveo.net", "localtunnel.me", "blob.core.windows.net",
             "web.core.windows.net", "cloudapp.net", "elasticbeanstalk.com", "run.app", "a.run.app", "lambda-url.on.aws",
-            "ngrok-free.dev", "pinggy.link", "devtunnels.ms"}   # (not every such service: the review says what "*." means)
+            "ngrok-free.dev", "pinggy.link", "devtunnels.ms", "replit.app", "replit.dev", "github.dev",
+            "gitpod.io", "codesandbox.io"}
+SECOND_LEVEL = re.compile(r"(com|co|org|net|ac|gov|edu|ne|or|go)\.[a-z]{2}")   # "co.uk", "com.au", "go.jp": a public suffix
 GITHUB = re.compile(r"https?://(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?"
                     r"(?:/(tree|releases/tag|releases|archive/refs/heads|archive/refs/tags|archive)(?:/(.+?))?)?/?(?:\.zip)?$")
 USER_AGENT = "bongo-matrix (module import)"
@@ -235,7 +237,9 @@ def check_manifest(data, builtin_ids=()) -> dict:
         raise ImportProblem(f'{MANIFEST}: "network" must be a list of up to 20 site names, like "api.example.com" or "*.example.com"')
     for site in sites:
         base = site.lower().split(":")[0]
-        if base.startswith("*.") and (base.count(".") < 2 or any(base[2:] == w or base[2:].endswith("." + w) for w in TOO_WIDE)):
+        if base.startswith("*.") and (base.count(".") < 2 or SECOND_LEVEL.fullmatch(base[2:])
+                                      or any(base[2:] == w or (base[2:].endswith("." + w) and not SECOND_LEVEL.fullmatch(w))
+                                             for w in TOO_WIDE)):   # (a name under a public suffix is fine; under a shared host it is not)
             raise ImportProblem(f'{MANIFEST}: "network": {site} is too wide; list the sites it uses')
     out["sites"] = sorted({s.lower() for s in sites})
     home = data.get("homepage")
