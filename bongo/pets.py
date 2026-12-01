@@ -171,8 +171,8 @@ def problems(rule) -> list[str]:
     """Readable problems with the ``pet`` section of the config."""
     if rule is None:
         return []
-    if not isinstance(rule, dict) or set(rule) - {"kind", "name", "coat", "collar", "dress_up", "decor"}:
-        return ["pet: must be an object with kind, name, coat, collar, dress_up and decor"]
+    if not isinstance(rule, dict) or set(rule) - {"kind", "name", "coat", "collar", "dress_up", "decor", "playdates"}:
+        return ["pet: must be an object with kind, name, coat, collar, dress_up, decor and playdates"]
     out = []
     if rule.get("kind", Pet.kind) not in kinds():
         out.append(f"pet.kind: one of {', '.join(kinds())}")
@@ -185,7 +185,39 @@ def problems(rule) -> list[str]:
     name = rule.get("name", Pet.name)
     if not isinstance(name, str) or not NAME.fullmatch(name.strip()):
         out.append("pet.name: 1 to 12 letters, digits, spaces or ' . ! ? -")
-    return out + decor_problems(rule.get("decor"))
+    return out + decor_problems(rule.get("decor")) + playdate_problems(rule.get("playdates"))
+
+
+# -- playdates: other household Matrixes' pets visiting (bongo/playdates.py; the Pet page's Playdates card) ----------
+#     "playdates": {"allow": true, "auto_accept": false, "minutes": 30}
+# allow: pets from the household's other Matrixes may visit this one; auto_accept: an invite for this Matrix's pet to go
+# to another is taken at once (off: the Pet page asks first); minutes: how long a visit here lasts (0: until sent home).
+PLAYDATE_DEFAULTS = {"allow": True, "auto_accept": False, "minutes": 30}
+PLAYDATE_MINUTES = (15, 30, 60, 0)
+
+
+def playdate_settings(config: dict) -> dict:
+    """The playdate settings, each one that is unusable its default."""
+    rule = config.get("pet") if isinstance(config.get("pet"), dict) else {}
+    saved = rule.get("playdates") if isinstance(rule.get("playdates"), dict) else {}
+    out = dict(PLAYDATE_DEFAULTS)
+    for key in ("allow", "auto_accept"):
+        if isinstance(saved.get(key), bool):
+            out[key] = saved[key]
+    if saved.get("minutes") in PLAYDATE_MINUTES and not isinstance(saved.get("minutes"), bool):
+        out["minutes"] = saved["minutes"]
+    return out
+
+
+def playdate_problems(rule) -> list[str]:
+    if rule is None:
+        return []
+    if not isinstance(rule, dict) or set(rule) - set(PLAYDATE_DEFAULTS):
+        return ["pet.playdates: an object with allow, auto_accept and minutes"]
+    out = [f"pet.playdates.{k}: true or false" for k in ("allow", "auto_accept") if k in rule and not isinstance(rule[k], bool)]
+    if "minutes" in rule and (isinstance(rule["minutes"], bool) or rule["minutes"] not in PLAYDATE_MINUTES):
+        out.append("pet.playdates.minutes: 15, 30, 60, or 0 for until sent home")
+    return out
 
 
 # -- decor: each animal's own home, furnished (the Pet module's Decor card) --------------------------------------

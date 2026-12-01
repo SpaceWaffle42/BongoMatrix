@@ -147,8 +147,20 @@ def _start_dashboard(config, modules, live, config_path) -> None:
             threading.Thread(target=hub.run, args=(threading.Event(),), daemon=True, name="hub").start()
         except Exception as error:   # no multicast here: the Matrix works fine without the hub
             logging.info("hub not started: %s", error)
+    from bongo import playdates as visits   # pets from the household's other Matrixes come to play (bongo/playdates.py)
+
+    def household():
+        if hub is None:
+            return []
+        me = hub.me
+        return [{"id": p.id, "name": p.name, "address": p.address, "port": p.port}
+                for p in list(hub.peers.values()) if p.id != me.id and hubs.reachable(p.address, me.address)]
+    playdates = visits.Service(netname.mac_suffix(), lambda: cfg.load(config_path), pairing, directory=household,
+                               links_path=config_path.parent / "playdate-links.json")
+    visits.install(playdates)
+    threading.Thread(target=playdates.run, args=(threading.Event(),), daemon=True, name="playdates").start()
     app = create_app(modules=modules, live=live, pairing=pairing, config_path=config_path, logs=logs,
-                     network=network, hub=hub, started=started)
+                     network=network, hub=hub, started=started, playdates=playdates)
     server = _bind(config["web"]["host"], port, app, make_server)
     threading.Thread(target=server.serve_forever, daemon=True, name="dashboard").start()
     logging.info("dashboard on http://%s:%s", config["web"]["host"], port)
