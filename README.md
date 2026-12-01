@@ -156,6 +156,10 @@ Software → Advanced and set the branch to `prod_device` (the version then read
 Modules made for the Matrix by its author, to import from Settings → Modules → Import:
 https://github.com/SpaceWaffle42/BongoMatrix-imports.
 
+**Card space for updates.** A Matrix that downloads updates by itself keeps a second, bare copy of the history in
+`data/staging.git` (about the size of the checkout's own `.git`), so that each download fetches only what is new. It can be
+deleted (`rm -r data/staging.git`) to free the space; the next download then fetches everything again.
+
 ### Back up and restore
 
 Settings → Back up and restore downloads one file, `<name>-matrix-YYYY-MM-DD.bongo.json`: the playlist and every
