@@ -61,6 +61,51 @@ class LogBuffer(logging.Handler):
         })
 
 
+PANEL_PINS = ("hardware_mapping", "rows", "parallel")   # the panel keys that decide which GPIO pins the panel takes
+
+
+def assigned_pins() -> list:
+    """The pins and addresses given to imported modules' hardware (``abilities.STORE.assignments()``, hardware step 4),
+    as bongo.hardware.rules takes them. A store that can't be read is logged and counts as none assigned, as does an
+    odd answer: the hardware helper checks every assignment against the panel again before it touches a pin
+    (step 7), so a clash missed here still gives no pin."""
+    from bongo import abilities
+    read = getattr(getattr(abilities, "STORE", None), "assignments", None)
+    if not callable(read):
+        return []
+    try:
+        got = read()
+    except Exception:   # noqa: BLE001
+        logging.getLogger("bongo.hardware").warning("couldn't read the pins given to modules", exc_info=True)
+        return []
+    return [a for a in got if isinstance(a, dict)] if isinstance(got, (list, tuple)) else []
+
+
+def panel_clash_problems(current: dict, merged: dict) -> list:
+    """Why a save that changes the panel's wiring, size or parallel chains is refused: a pin given to a module's
+    hardware would then be one the panel uses (or no GPIO would be left). Only clashes the save brings in count, and
+    only with Settings > Device > Hardware on: off, nothing of the hardware support runs or is imported here."""
+    if not cfg.hardware_enabled(merged):
+        return []
+    defaults = {**cfg.DEFAULTS["panel"], "parallel": 1}
+    old = {**defaults, **(current.get("panel") or {})}
+    new = {**defaults, **(merged.get("panel") or {})}
+    if all(old.get(k) == new.get(k) for k in PANEL_PINS):
+        return []
+    assigned = assigned_pins()
+    if not assigned:
+        return []
+    from bongo.hardware import rules   # (pure: opens no device)
+
+    def clashes(panel):
+        return rules.panel_clashes(assigned, panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel"))
+    before = {(c.module, c.name, c.pin) for c in clashes(old)}
+    names = {a.get("module"): a.get("module_name") or a.get("module") for a in assigned}
+    return [f"panel: can't change it while GPIO{c.pin} is given to “{c.name}” in {names.get(c.module) or c.module} "
+            f"({c.reason}). Clear that pin in the module's settings first."
+            for c in clashes(new) if (c.module, c.name, c.pin) not in before]
+
+
 def media_uses(config: dict):
     """(where, file) for every media file the config refers to, so in-use files aren't deleted."""
     for i, e in enumerate(config.get("playlist") or []):
@@ -1345,6 +1390,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         with save_lock:
             if load() != current:
                 return None
+            problems = panel_clash_problems(current, merged)   # (under the lock: just before it is saved)
+            if problems:
+                return jsonify(problems=problems), 422
             cfg.save(merged, config_path)
             marks = revisions(load())   # (under the lock: a save landing next can't put its marks in this answer)
         logging.getLogger("bongo.config").info("config saved by %s",

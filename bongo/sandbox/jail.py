@@ -9,15 +9,22 @@ On the Matrix the display runs as root (for the panel's pins), so a child can be
   - its own network with nothing in it but a relay to the gate (``gate.py``), unless its owner unticked
     "Only allow the sites it lists" (then it has the Matrix's network, but still none of its files);
   - limits on memory, files and processes.
+The hardware helper (``kind`` "helper", design: hardware-scoping.md section 3) is shut in the same way, with three
+differences: its own user (``HELPER_UID``) whose only groups are the group numbers of the device files it is given
+(so it works in Docker too, where those groups have no names); its own ``/dev`` holding only those device files
+(``gpiochipN``, ``i2c-N``) plus ``null`` and ``urandom``; and no network at all (no relay, whatever ``net`` says).
 Anywhere else (a computer running the tests, the demo) nothing is shut in: ``ENFORCED`` stays False, the child
 still goes through the gate when it uses the usual web libraries, and the dashboard says sites aren't enforced.
 """
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
+import re
 import resource
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -38,6 +45,9 @@ PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG = 38, 1
 LIMITS = {resource.RLIMIT_AS: 512 << 20, resource.RLIMIT_NOFILE: 128, resource.RLIMIT_NPROC: 32,
           resource.RLIMIT_FSIZE: 64 << 20, resource.RLIMIT_CORE: 0}
 NICE = 10                                        # how much less CPU priority a child has than the display
+HELPER_UID = 60999                               # the hardware helper's own user: below every module's (61001-64999)
+HELPER_DEVICE = re.compile(r"(gpiochip|i2c-)[0-9]{1,3}")   # the only device files the helper may be given
+HELPER_ALWAYS = ("null", "urandom")              # ...and these two, always (the host's own, bound in)
 
 
 def can_shut_in() -> bool:
@@ -255,16 +265,19 @@ def _views(spec: dict) -> list[tuple[str, str, bool]]:
         out.append((str(prefix), str(prefix), False))   # the venv (Pillow and the rest)
     if os.path.isdir(KEPT_OF_SYS):             # /sys is emptied (``_hidden``): only the CPU's own facts (count, caches) are put back
         out.append((KEPT_OF_SYS, KEPT_OF_SYS, False))
-    out.append((spec["dir"], spec["dir"], False))
-    out.append((spec["data"], spec["data"], True))
-    if spec.get("gate"):                       # the gate's socket alone (reaching it; it checks who's asking)
+    if spec.get("dir"):                        # (the hardware helper has no folder of a module's own)
+        out.append((spec["dir"], spec["dir"], False))
+    if spec.get("data"):
+        out.append((spec["data"], spec["data"], True))
+    if spec.get("gate") and spec.get("kind") != "helper":   # the gate's socket alone (reaching it; it checks who's asking)
         out.append((spec["gate"], spec["gate"], False))
     return out
 
 
 def _hidden(spec: dict) -> list[str]:
     """Folders emptied in a child's view (anything kept is put back by ``_views``)."""
-    paths = ["/home", "/root", "/etc/bongo", "/var/lib/bongo", spec["root"], str(MATRIX_DATA), str(Path(spec["data"]).parent),
+    paths = ["/home", "/root", "/etc/bongo", "/var/lib/bongo", spec["root"], str(MATRIX_DATA),
+             *([str(Path(spec["data"]).parent)] if spec.get("data") else []),
              "/boot", "/mnt", "/media",                  # the boot partition (world-readable: setup files can be on it), mounted cards
              "/sys",                                        # sensors the kernel publishes (1-Wire, i2c, hwmon, CPU temperature)
              "/run", "/var/run", "/var/lib/dbus",           # the host's sockets (D-Bus, journald...): none reachable
@@ -286,9 +299,70 @@ KEPT_OF_SYS = "/sys/devices/system"             # (cpu, node...: what libraries 
 SCRATCH = ("/tmp", "/var/tmp", "/dev/shm")       # a child's own small places to write (empty, and gone with it)
 
 
+def helper_devices(names, dev: str = "/dev") -> dict:
+    """The device files the hardware helper is given: {name: path} for each of ``names`` that is a ``gpiochipN`` or
+    ``i2c-N`` and is a character device under ``dev``. Any other name raises ValueError; one that isn't there (I2C
+    off, no such chip) is left out, and the helper reports it unavailable."""
+    out = {}
+    for name in names:
+        if not isinstance(name, str) or not HELPER_DEVICE.fullmatch(name):
+            raise ValueError(f"not a device the hardware helper may have: {name!r}")
+        path = os.path.join(dev, name)
+        try:
+            if stat.S_ISCHR(os.stat(path).st_mode):
+                out[name] = path
+        except OSError:
+            continue
+    return out
+
+
+def _hold_devices(spec: dict) -> list:
+    """(name, O_PATH fd, group) for each device file the helper is given, plus ``null`` and ``urandom``. Held before
+    /dev is replaced. Only character devices with an allowed name, at a path of that same name (never /dev/kmsg
+    bound in as "gpiochip9"); anything else is left out (fails closed)."""
+    wanted = []
+    for name, path in (spec.get("devices") or {}).items():
+        if not (isinstance(name, str) and HELPER_DEVICE.fullmatch(name)
+                and isinstance(path, str) and os.path.basename(path) == name):
+            logging.getLogger("bongo.sandbox").warning("hardware helper: not given %r (from %r)", name, path)
+            continue
+        wanted.append((name, path))
+    held = []
+    for name, path in wanted + [(name, f"/dev/{name}") for name in HELPER_ALWAYS]:
+        try:
+            fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)   # (a link is never followed: it is left out below)
+        except OSError:
+            continue
+        info = os.fstat(fd)
+        if not stat.S_ISCHR(info.st_mode):
+            os.close(fd)
+            continue
+        held.append((name, fd, info.st_gid))
+    return held
+
+
+def _own_dev(held: list) -> list:
+    """Replace /dev with a read-only one holding only ``held`` (bound in: the real device files, so their owner, group
+    and mode are the host's). Run with a fresh /proc mounted, before the change of user. Gives back the group numbers
+    of the given device files (never 0: a device only root's group may open stays shut)."""
+    _mount("tmpfs", "/dev", "tmpfs", MS_NOSUID | MS_NOEXEC, "size=4k,mode=755")
+    groups = set()
+    for name, fd, gid in held:
+        target = f"/dev/{name}"
+        Path(target).touch()
+        _mount(f"/proc/self/fd/{fd}", target, None, MS_BIND)
+        _mount(None, target, None, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NOEXEC)
+        os.close(fd)
+        if name not in HELPER_ALWAYS and gid != 0:
+            groups.add(gid)
+    _mount(None, "/dev", None, MS_REMOUNT | MS_NOSUID | MS_NOEXEC | MS_RDONLY)
+    return sorted(groups)
+
+
 def _shut_in(spec: dict) -> None:
-    gate = spec.get("net") == "gate"
-    _call("unshare", CLONE_NEWNS | CLONE_NEWPID | (CLONE_NEWNET if gate else 0))
+    helper = spec.get("kind") == "helper"        # the hardware helper: its own /dev, device groups, never a network
+    gate = spec.get("net") == "gate" and not helper
+    _call("unshare", CLONE_NEWNS | CLONE_NEWPID | (CLONE_NEWNET if gate or helper else 0))
     # Its own process list: this process stays outside, waiting; the module runs in a child that is the first
     # process of the new list. When the Matrix stops this one, the kernel ends every process the module made.
     pid = os.fork()
@@ -296,6 +370,7 @@ def _shut_in(spec: dict) -> None:
         _, status = os.waitpid(pid, 0)
         os._exit(os.waitstatus_to_exitcode(status) & 0xFF)
     _mount(None, "/", None, MS_REC | MS_PRIVATE)
+    devices = _hold_devices(spec) if helper else []   # (held now: where they are may be emptied below)
     stage = Path(spec["stage"])                 # an empty folder made by the Matrix, for this moment only
     _mount("tmpfs", stage, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m,mode=755")
     views = _views(spec)
@@ -328,6 +403,7 @@ def _shut_in(spec: dict) -> None:
     _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)   # only its own processes
     _freeze_stat()
     _mask()
+    groups = _own_dev(devices) if helper else []
     if gate:
         _loopback_up()
     try:                                        # short of memory, the kernel ends the module first, not the Matrix
@@ -335,15 +411,15 @@ def _shut_in(spec: dict) -> None:
             f.write("1000")
     except OSError:
         pass
-    uid = int(spec["uid"])
-    os.setgroups([])
+    uid = HELPER_UID if helper else int(spec["uid"])   # (the helper is always its own user, never a module's)
+    os.setgroups(groups)                        # (a module: none; the helper: its device files' groups only)
     os.setresgid(uid, uid, uid)
     os.setresuid(uid, uid, uid)
     _call("prctl", PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
     _call("prctl", PR_SET_PDEATHSIG, 9, 0, 0, 0)          # (after the change of user, which clears it)
     for which, most in LIMITS.items():
         resource.setrlimit(which, (most, most))
-    os.chdir(spec["data"])
+    os.chdir(spec["data"] if spec.get("data") else "/tmp")
     os.environ["HOME"] = os.environ["TMPDIR"] = "/tmp"
 
 
@@ -358,8 +434,8 @@ def enter(spec: dict) -> None:
         _shut_in(spec)
         ENFORCED = True
     else:
-        os.environ["TMPDIR"] = spec["data"]
-    if spec.get("net") == "gate":
+        os.environ["TMPDIR"] = spec.get("data") or tempfile.gettempdir()   # (the helper has no data folder)
+    if spec.get("net") == "gate" and spec.get("kind") != "helper":   # (the helper never has a way out)
         relay(spec["gate"], spec["id"])
 
 
