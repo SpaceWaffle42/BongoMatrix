@@ -32,7 +32,7 @@ export function decorCard(host) {
   const unused = h('p', { class: 'tiny muted flush' });
   const slots = h('div', { class: 'stack decor-slots' });
   const save = h('button', { type: 'button', class: 'btn primary', disabled: true }, 'Save');
-  onLeave(() => clearInterval(showing));
+  onLeave(() => { clearInterval(showing); stopShowing(); });   // (leaving the page also takes the preview off the panel)
 
   const url = (decor) => `/api/pet/decor/preview.png?${new URLSearchParams({ kind, decor: JSON.stringify(decor), t: t0.toFixed(3) })}`;
   const diff = () => (cat?.kinds[kind] ? Object.fromEntries(Object.entries(choice).filter(([s, v]) => cat.kinds[kind].default[s] !== v)) : saved[kind] || {});

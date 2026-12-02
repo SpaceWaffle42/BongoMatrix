@@ -4,7 +4,6 @@ ticked holidays)."""
 from bongo import icons
 from bongo.holidays import RULES, choice_groups, choice_labels
 
-from . import events
 from .clock import Clock
 from .days import Days
 from .flip import Flip

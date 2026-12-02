@@ -329,6 +329,7 @@ function panelGuardBar() {
     const t0 = Date.now();
     let gone = false;
     const poll = async () => {
+      if (!bar.isConnected) return;   // (Settings was left: no reload under whatever is being edited on the next page)
       try {
         const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
         if (!r.ok) throw new Error(r.status);
@@ -338,21 +339,24 @@ function panelGuardBar() {
     };
     setTimeout(poll, 2000);
   };
+  const byHand = () => h('p', { class: 'small flush warn', role: 'status' }, 'The earlier panel settings are saved, but this Matrix can\'t restart its display by itself. Restart it by hand (for example, in Docker: sudo docker compose restart matrix). Until then the panel still runs the settings that were tried.');
   const act = async (url, busy, then) => {
     busy.forEach((b) => { b.disabled = true; });
     try {
       const res = await post(url, {});
       if (res && res.ok === false) {   // another tab or the Matrix's own clock decided first: look, then say what happened
         await poll();
-        if (state?.reverted && !state.trial) { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'The Matrix has already gone back to the earlier panel settings. This page reconnects when the display is back.')); reload(); }
+        if (state?.reverted && !state.trial && state.restart_needed) { leaving = true; stop(); bar.replaceChildren(byHand()); }
+        else if (state?.reverted && !state.trial) { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'The Matrix has already gone back to the earlier panel settings. This page reconnects when the display is back.')); reload(); }
         else toast('That was already decided.');
         return;
       }
-      then?.();
+      then?.(res);
     } catch (e) { toast(e.message || 'That did not work.', 'error'); busy.forEach((b) => { b.disabled = false; }); }
   };
   const render = () => {
     if (leaving) return;
+    drawn = sigOf();
     bar.replaceChildren();
     secsEl = fillEl = null;
     if (state?.trial) {
@@ -373,17 +377,27 @@ function panelGuardBar() {
       const restore = h('button', { type: 'button', class: 'btn primary' }, 'Restore last working settings');
       const dismiss = h('button', { type: 'button', class: 'btn ghost' }, 'Dismiss');
       dismiss.onclick = () => act('/api/panel/dismiss', [dismiss, restore], () => { state = { ...state, reverted: null }; render(); });
-      restore.onclick = () => act('/api/panel/restore', [dismiss, restore], () => { leaving = true; stop(); bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'Restoring the last working panel settings. This page reconnects when the display is back.')); reload(); });
-      bar.append(h('div', { class: 'stack-s', style: BOX, role: 'group', 'aria-label': 'The Matrix went back to its last working panel settings' },
-        h('strong', null, 'The Matrix went back to its last working panel settings'),
-        h('p', { class: 'muted small flush' }, `${panelLine(r.tried)} ${r.why ? `(${r.why})` : ''}. They are not in use. Change them again below to try once more.`),
+      restore.onclick = () => act('/api/panel/restore', [dismiss, restore], (res) => {
+        leaving = true; stop();
+        if (res?.restart_needed || state?.restart_needed) { bar.replaceChildren(byHand()); return; }   // (nothing will restart: no reload to wait for)
+        bar.replaceChildren(h('p', { class: 'small flush warn', role: 'status' }, 'Restoring the last working panel settings. This page reconnects when the display is back.')); reload();
+      });
+      bar.append(h('div', { class: 'stack-s', style: BOX, role: 'group', 'aria-label': state.restart_needed ? 'The Matrix has put back its last working panel settings' : 'The Matrix went back to its last working panel settings' },
+        h('strong', null, state.restart_needed ? 'The Matrix has put back its last working panel settings' : 'The Matrix went back to its last working panel settings'),
+        h('p', { class: 'muted small flush' }, state.restart_needed
+          ? `${panelLine(r.tried)} ${r.why ? `(${r.why})` : ''}. The earlier settings are saved, but this Matrix can't restart its display by itself: restart it by hand (for example, in Docker: sudo docker compose restart matrix). Until then the panel still runs the settings that were tried.`
+          : `${panelLine(r.tried)} ${r.why ? `(${r.why})` : ''}. They are not in use. Change them again below to try once more.`),
         state.can_restore ? h('div', { class: 'row end wrap' }, dismiss, restore) : h('div', { class: 'row end wrap' }, dismiss)));
     }
   };
+  const sigOf = () => JSON.stringify([state?.trial ? [state.trial.trying, state.trial.was] : null, state?.reverted || null, !!state?.can_restore, !!state?.restart_needed]);
+  let drawn = '';
   const poll = async () => {
-    try { state = await get('/api/panel/guard'); } catch { return; }
+    try { state = await get('/api/panel/guard'); }
+    catch { if (state?.trial && bar.isConnected && !leaving) setTimeout(poll, 3000); return; }   // (a failed look in a trial: try again, or the countdown stands still)
     left = state.trial ? state.trial.left : null;
-    render();
+    if (sigOf() !== drawn) render();   // (the same question is left alone, so its buttons are not rebuilt under a finger)
+    else { if (secsEl) secsEl.textContent = left == null ? '' : `${left} s`; if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, ((left ?? 0) / 60) * 100))}%`; }
     stop();
     if (state.trial && left != null) {
       asked = Date.now();
@@ -455,7 +469,7 @@ function advancedPanelBox() {
   // what the display is really running (not just what is saved)
   get('/api/panel/guard').then((g) => {
     running = { ...running, ...(g.running || {}) };
-    for (const [key, el] of nowLines) el.querySelector('b').textContent = String(running[key]);
+    for (const [key, el] of nowLines) el.querySelector('b').textContent = key === 'limit_refresh' && !running[key] ? 'none' : String(running[key]);
   }).catch(() => {});
 
   const read = () => {
@@ -476,6 +490,7 @@ function advancedPanelBox() {
     const t0 = Date.now();
     let gone = false;
     const poll = async () => {
+      if (!details.isConnected) return;   // (Settings was left: no reload under whatever is being edited on the next page)
       try {
         const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
         if (!r.ok) throw new Error(r.status);

@@ -247,7 +247,14 @@ class Gate:
                     continue
                 self.total += 1
                 self.busy[who] = self.busy.get(who, 0) + 1
-            threading.Thread(target=self._handle, args=(client, who), daemon=True).start()
+            try:
+                threading.Thread(target=self._handle, args=(client, who), daemon=True).start()
+            except RuntimeError:                    # no room for another thread: turned away, and the count put back
+                client.close()
+                with self.lock:
+                    self.total -= 1
+                    self.busy[who] -= 1
+                time.sleep(0.1)
 
     def _refuse(self, client, status: str, why: str):
         body = why.encode()

@@ -141,6 +141,17 @@ def window(width: int, height: int, feet=None, tall: int = 18, above: int = 1, r
 PLAY = {"playing", "toy", "ball", "mouse"}   # scenes and free-roaming actions where she plays with her ball or toy mouse
 
 
+def on_panel(view: Image.Image, width: int, height: int) -> Image.Image:
+    """``view`` as a frame of exactly the safe area's size (width x height): a bigger room's view is no larger than the room,
+    so on a wider or taller panel than the room it sits at the top left with dark round it, as the small places always have.
+    (The player lays overlays (the Wander pet, a ribbon) over a frame only when it is the size of the panel they are drawn for.)"""
+    if view.size == (width, height):
+        return view
+    out = Image.new("RGB", (width, height))
+    out.paste(view.crop((0, 0, min(width, view.width), min(height, view.height))))
+    return out
+
+
 def fit(scene: Image.Image, width: int, height: int, feet=None, tall: int = 18, above: int = 1) -> Image.Image:
     """The part of the room that ``window`` picks."""
     if (width, height) == scene.size:
@@ -414,7 +425,7 @@ class _Scene(Style):
             overlay(draw, item, t - began, shot, ended - began, view, round(art.tuning.get("head", CAT_HEAD) * depth))
         if big:
             x0, y0 = self.last_view
-            return img.convert("RGB").crop((x0, y0, x0 + w, y0 + h))
+            return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height)
         return fit(img.convert("RGB"), self.ctx.width, self.ctx.height, feet, tall, above)
 
     # -- playdates (bongo/playdates.py arranges them; playdate.py plans and draws them) ----------------------------
@@ -518,7 +529,7 @@ class _Scene(Style):
             img = img.convert("RGB")
             self.place.front(img, clock, False)
         x0, y0 = view[:2]
-        return img.convert("RGB").crop((x0, y0, x0 + w, y0 + h))
+        return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height)
 
     def away_frame(self, now, clock, matrix):
         """Her home while she's out: empty, the Sign on the wall, and now and then a banner saying where she is."""
@@ -532,10 +543,10 @@ class _Scene(Style):
         t = clock % (life + 12000)
         if t < life:
             from .scenes import Shot
-            below = playdate.sign_spot(room.size, None)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
+            below = playdate.sign_spot(room.size)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
             overlay(draw, ("banner", words), t, Shot("meow_sit", 0, (0, 0), None, "day", (), 1.0), life, (x0, below, w, h))
         self.last_view = view[:2]
-        return room.convert("RGB").crop((x0, 0, x0 + w, h))
+        return on_panel(room.convert("RGB").crop((x0, 0, x0 + w, h)), self.ctx.width, self.ctx.height)
 
     def locate(self, now, clock):
         """Where the loop is at this moment: (ms on the loop's clock, which shot)."""

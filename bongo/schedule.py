@@ -69,9 +69,13 @@ def gif_pass(name: str, speed: float) -> float | None:
 def _video_frames(path: str, mtime: float) -> int:
     """How many frames the Media module gets from this video (20 fps, up to 300), decoded tiny."""
     from bongo.modules.media import MAX_FRAMES, VIDEO_FPS
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-an", "-vf", f"fps={VIDEO_FPS},scale=2:2",
-                          "-frames:v", str(MAX_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                         capture_output=True, timeout=120, check=True).stdout
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-an", "-vf", f"fps={VIDEO_FPS},scale=2:2",
+                              "-frames:v", str(MAX_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, timeout=120, check=True).stdout
+    except (subprocess.SubprocessError, OSError):
+        return 0   # a video that won't decode counts as no length, and that is remembered: lru_cache doesn't keep a failure, so
+        #            it would run ffmpeg (up to its 120 s) again every pass of the night, on the player's own thread
     return len(raw) // 12
 
 
@@ -269,11 +273,6 @@ class Schedule:
                   .astimezone(dt.timezone.utc) - utc).total_seconds() for day in (0, 1) for fold in (0, 1))
         return min(s for s in ahead if s > 0)
 
-    def brightness(self, now: dt.datetime) -> int | None:
-        if self.asleep(now) and self.sleep_brightness is not None:
-            return self.sleep_brightness
-        return self.day_brightness
-
     # -- brightness through the day (bongo/daylight.py) ----------------------------------------
     def since_sleep(self, now: dt.datetime) -> float | None:
         """Seconds since the sleep hours last ended, by the clock on the wall (None: no sleep hours, or it's them now)."""
@@ -318,6 +317,3 @@ class Schedule:
         if seconds is not None:
             ahead.append(when + dt.timedelta(seconds=seconds))
         return min(ahead, default=None)
-
-    def playlist(self, now: dt.datetime, day: list[Entry]) -> list[Entry]:
-        return self.sleep_playlist if self.asleep(now) else day

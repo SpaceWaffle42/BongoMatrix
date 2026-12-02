@@ -94,6 +94,14 @@ MOST_DISK = 100 << 20   # bytes a module may keep in its data folder: over that 
                         # (each file has its own limit, jail.LIMITS, but nothing else stopped it filling the SD card)
 
 
+MOST_WHY = 500       # characters of what a module says went wrong (kept in its error, logged, shown on the dashboard)
+
+
+def _words(value, default: str) -> str:
+    """What a module said went wrong, as text of a sensible length (it can send anything)."""
+    return (value if isinstance(value, str) and value else default)[:MOST_WHY]
+
+
 class Child:
     """One running module: its process, and one request at a time."""
 
@@ -127,18 +135,23 @@ class Child:
             g = gate()
             g.allow(self.spec["id"], self.spec.get("sites", []), self.spec["uid"])
             spec["gate"] = str(g.path)
-        if jail.can_shut_in():
-            Path(spec["stage"]).mkdir(mode=0o700, exist_ok=True)
-        self.proc = jail.spawn(spec)
-        self.reader = _Reader(self.proc.stdout.fileno())
-        self.writer = _Writer(self.proc.stdin.fileno(), self.reader)
-        self.generation += 1
-        threading.Thread(target=self._log, args=(self.proc,), daemon=True, name=f"module-{self.spec['id']}").start()
+        try:
+            if jail.can_shut_in():
+                Path(spec["stage"]).mkdir(mode=0o700, exist_ok=True)
+            self.proc = jail.spawn(spec)
+            self.reader = _Reader(self.proc.stdout.fileno())
+            self.writer = _Writer(self.proc.stdin.fileno(), self.reader)
+            self.generation += 1
+            threading.Thread(target=self._log, args=(self.proc,), daemon=True, name=f"module-{self.spec['id']}").start()
+        except (OSError, RuntimeError) as error:    # (no memory or processes left, no room for a thread, ...)
+            self._crashed(f"couldn't start it: {error}")
+            raise ChildError(self.error) from None
         _watch(self)
         header, _ = self._exchange(None, START_WAIT)
         if not header.get("ok"):
-            self._crashed(header.get("error", "it didn't start"))
-            raise ChildError(header.get("error", "it didn't start"))
+            why = _words(header.get("error"), "it didn't start")
+            self._crashed(why)
+            raise ChildError(why)
         self.enforced = bool(header.get("enforced"))
         self.described = header.get("module")
 
@@ -208,7 +221,7 @@ class Child:
                 self._start()
             header, data = self._exchange(msg, wait, most_body)
             if not header.get("ok"):
-                raise ChildError(self._said(header.get("error", "failed")))
+                raise ChildError(self._said(_words(header.get("error"), "failed")))
             return (header, data) if body else header
         finally:
             self.lock.release()
@@ -374,7 +387,10 @@ class RemoteStyle(Style):
             self.child.on_panel = True
         try:
             header = self.child.call({"op": "create", "style": self.style_name, "settings": self.settings, "ctx": self.info}, CREATE_WAIT, lock_wait=CREATE_LOCK_WAIT)
-            self.handle, self.generation = header["h"], self.child.generation
+            handle = header.get("h")
+            if type(handle) is not int or not 0 <= handle < 1 << 31:
+                raise ChildError("it gave no usable screen number")
+            self.handle, self.generation = handle, self.child.generation
             weakref.finalize(self, self.child.close, self.handle, self.generation)
         except ChildError as error:
             log.warning("module %s, %s: couldn't start: %s", self.spec["id"], self.style_name, self.child._said(error))

@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from pathlib import Path
 
 from bongo import config as cfg
+from bongo import durable
 
 log = logging.getLogger("bongo.panelguard")
 
@@ -53,9 +53,7 @@ def _read(path: Path):
 
 def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data))
-    os.replace(tmp, path)
+    durable.write_text(path, json.dumps(data))   # whole or not at all, on the card for good (a power cut here is the very case)
 
 
 def _remove(path: Path) -> None:
@@ -65,12 +63,16 @@ def _remove(path: Path) -> None:
         pass
 
 
-def _restart_display() -> None:
+def _restart_display() -> bool:
+    """Ask for the display to restart. False when it can't be done from here (no systemctl: a container, say)."""
     from bongo import power
     if power.available() and not power.pending():
         power.restart("display", "the panel settings check")
-    else:
-        log.warning("the panel settings were put back, but the display can't be restarted from here: restart it to use them")
+        return True
+    if power.pending():
+        return True   # a restart is already on its way
+    log.warning("the panel settings were put back, but the display can't be restarted from here: restart it to use them")
+    return False
 
 
 class Guard:
@@ -81,6 +83,7 @@ class Guard:
         self.trial: dict | None = None      # {"was": snapshot, "trying": risk, "until": clock time or None}
         self.reverted: dict | None = _read(self.data / NOTICE)
         self._up: float | None = None       # when the display came up
+        self.restart_needed = False         # the settings were put back but the display can't restart itself: it still runs the tried ones
         self._seen = -STABLE_SECONDS        # when the running settings were last noted as working
         self.running: dict = snapshot(cfg.load(self.config_path)["panel"])   # what the display was started with
         self._lock = threading.RLock()
@@ -158,9 +161,11 @@ class Guard:
 
     def _back(self, why: str) -> None:
         good = snapshot(_read(self.data / GOOD) or self.trial["was"])
+        driving = self.running   # what the display is driving now: the tried settings
         self._put_back(good, self.trial["trying"], why)
         self._up = None   # until the restart, nothing more is noted as having worked
-        self.restart()
+        if self.restart() is False:   # (None, from a stand-in, counts as done) it can't restart: it keeps driving the tried ones
+            self.running, self.restart_needed = driving, True
 
     def _write_panel(self, good: dict) -> dict:
         """Put the given panel settings into the config. One save at a time with the web's own saves (so neither is lost), and
@@ -211,7 +216,7 @@ class Guard:
             left = None
             if self.trial and self.trial["until"] is not None:
                 left = max(0, int(round(self.trial["until"] - self.clock())))
-            return {"running": snapshot(running),
+            return {"running": snapshot(running), "restart_needed": self.restart_needed,
                     "trial": None if not self.trial else {"left": left, "was": self.trial["was"], "trying": self.trial["trying"]},
                     "reverted": self.reverted, "can_restore": self.can_restore()}
 
@@ -260,9 +265,12 @@ def register(app, body, save_lock=None) -> None:
         if not (g and g.restore()):
             return jsonify(error="There are no earlier working panel settings to go back to yet"), 409
         from bongo import power
-        if power.available() and not power.pending():
+        if power.pending():
+            return jsonify(ok=True)   # a restart is already on its way
+        if power.available():
             power.restart("display", "restoring the last working panel settings")
-        return jsonify(ok=True)
+            return jsonify(ok=True)
+        return jsonify(ok=True, restart_needed=True)   # nothing here can restart the display: it must be done by hand
 
     @app.post("/api/panel/dismiss")
     def panel_dismiss():

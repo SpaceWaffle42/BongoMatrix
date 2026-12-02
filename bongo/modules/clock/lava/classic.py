@@ -6,7 +6,7 @@ from bongo.fonts import align_x, middle, names
 from bongo.module import Style
 from bongo.scroll import Scrolls
 
-from ..common import hm
+from ..common import date_text, hm
 from .field import field
 from .metro import date_font, fitting, top_row
 from .glide import Glides
@@ -121,7 +121,7 @@ class Classic(Glides, Scrolls, Style):
             time_font = fitting(self.ctx.fonts, time_font, label, img.width)
             time_font.draw(img, align_x(s["time_align"], time_font.width(label), img.width), time_y, label, text, border)
         if show_date:
-            date = now.strftime(s["date_format"])
+            date = date_text(now, s["date_format"])
             auto = s["time_y"] is None and s["date_y"] is None and s["show_time"]   # (your own positions: your call)
             # no taller than the room under the time (a clear row between that their outlines share), and
             # a date too long even in a smaller font scrolls and is read through rather than being cut off

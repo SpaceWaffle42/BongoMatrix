@@ -353,9 +353,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         png = live.frame_png(public=True)   # never the PIN, the setup password or the address screen
         if png is None:
             abort(404)
-        response = send_file(io.BytesIO(png), mimetype="image/png", max_age=0)
-        response.headers["Access-Control-Allow-Origin"] = "*"   # the hub page shows every Matrix's picture
-        return response
+        # (no "Access-Control-Allow-Origin": the hub's <img> needs none, and with it any web page open on this network
+        # could read the picture's pixels, which can hold a pushed message)
+        return send_file(io.BytesIO(png), mimetype="image/png", max_age=0)
 
     @app.get("/api/hub")
     def hub_listing():
@@ -669,26 +669,26 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def setup_join():
         if network is None:
             return jsonify(error="Wi-Fi isn't managed on this machine."), 409
-        body = request.get_json(silent=True) or {}
-        ssid, password = str(body.get("ssid") or ""), str(body.get("password") or "")
+        sent = body()   # (a list or a bare number is a 400, not a crash)
+        ssid, password = str(sent.get("ssid") or ""), str(sent.get("password") or "")
         problem = net.valid_join(ssid, password)
         if problem:
             abort(422, problem)
-        country = str(body.get("country") or "").upper()
+        country = str(sent.get("country") or "").upper()
         if country and country not in net.COUNTRIES:
             abort(422, "Choose the Wi-Fi country from the list.")
-        adapter = body.get("adapter")   # only when the page's "Advanced: Wi-Fi adapter" was changed ("": automatic)
+        adapter = sent.get("adapter")   # only when the page's "Advanced: Wi-Fi adapter" was changed ("": automatic)
         was = getattr(network, "adapter", "")
         if adapter is not None:
             adapter = str(adapter)
             if not hasattr(network, "choose_adapter") or not network.choose_adapter(adapter):
                 abort(422, "That Wi-Fi adapter isn't on this Matrix.")
         network.used()
-        if not network.join(ssid, password, bool(body.get("hidden")), country):
+        if not network.join(ssid, password, bool(sent.get("hidden")), country):
             if adapter is not None:
                 network.adapter = was   # (refused: nothing changes)
             abort(409, "Setup isn't open, or it's already trying a network. Give it a minute.")
-        name = str(body.get("name") or "").strip()[:40]
+        name = str(sent.get("name") or "").strip()[:40]
         if name or country or adapter is not None:   # "Name this Matrix" is the same as Settings > Display name
             with save_lock:
                 config = load()
@@ -753,7 +753,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         """Settings > Wi-Fi > Join with: the adapter used for every network ("" = the one that hears it best)."""
         if network is None or not hasattr(network, "choose_adapter"):
             return jsonify(error="Wi-Fi isn't managed on this machine."), 409
-        device = str((request.get_json(silent=True) or {}).get("adapter") or "")
+        device = str(body().get("adapter") or "")
         was = network.adapter
         try:
             if not network.choose_adapter(device):
@@ -775,7 +775,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         """Settings > Wi-Fi > Forget: the Matrix deletes a saved network and never joins it again."""
         if network is None:
             return jsonify(error="Wi-Fi isn't managed on this machine."), 409
-        ssid = str((request.get_json(silent=True) or {}).get("ssid") or "")
+        ssid = str(body().get("ssid") or "")
         try:
             if not ssid or not network.forget(ssid):
                 abort(404, "That network isn't saved on this Matrix.")

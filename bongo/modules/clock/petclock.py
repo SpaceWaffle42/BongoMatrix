@@ -347,7 +347,6 @@ class Script:
         swipe (a bunny noses it) and trots after it."""
         bat = "eat_right" if self.tall else "paw_right"
         box = self.art.ball.getchannel("A").getbbox()
-        half = (box[2] - box[0]) / 2
         hit, reach = self.low_reach(bat, box[3] - box[1])   # the strike frame, and how close she stands for it
         rest, start, n = 24.0, -6.0, 26
         for k in range(1, n + 1):                            # rolls in, slowing to a stop

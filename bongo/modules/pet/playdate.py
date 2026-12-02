@@ -1371,7 +1371,7 @@ def _paste(img, pic, x, y):
     img.alpha_composite(layer)
 
 
-def sign_spot(room_size, view) -> tuple[int, int]:
+def sign_spot(room_size) -> tuple[int, int]:
     """Where the Sign hangs: high on the wall, towards the door (the right), inside the view."""
     sign = pieces()["sign"]
     w, h = room_size
@@ -1381,7 +1381,7 @@ def sign_spot(room_size, view) -> tuple[int, int]:
 def away_room(room: Image.Image) -> Image.Image:
     """The visiting pet's home while it's out: as it is, with the Sign on the wall."""
     img = room.convert("RGBA")
-    x, y = sign_spot(img.size, None)
+    x, y = sign_spot(img.size)
     _paste(img, pieces()["sign"], x, y)
     return img
 

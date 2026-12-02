@@ -83,6 +83,7 @@ HELLO_EVERY = 30.0      # s between asking each linked Matrix what its pet is
 REPLY_BYTES = 64 * 1024
 COOKIE = "bongo_device"
 PEER_ID = re.compile(r"[A-Za-z0-9_-]{1,24}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{20,100}")    # what bongo/pairing.py makes (secrets.token_urlsafe): nothing else is kept or sent
 HEADER_BYTES = 16 * 1024
 LEAVING_MOST = 120.0    # s a visitor going home is kept for the host's screen to draw it walking out, at most: the
 #                         screen says when it's through the door (``walked_out``); this is only in case none does.
@@ -111,6 +112,12 @@ def clean_name(value, most: int = 40) -> str:
 
 def clean_peer(value) -> str | None:
     return value if isinstance(value, str) and PEER_ID.fullmatch(value) else None
+
+
+def clean_token(value) -> str | None:
+    """``value`` if it looks like a device token, else None. A token is sent in a Cookie header, so it must never hold
+    a space, a line break or anything else that could add to that header (a token from another Matrix isn't trusted)."""
+    return value if isinstance(value, str) and TOKEN.fullmatch(value) else None
 
 
 def clean_pet(raw) -> dict | None:
@@ -181,6 +188,8 @@ def http_call(address: str, port: int, method: str, path: str, body=None, token:
     if body is not None:
         head.append("Content-Type: application/json")
     if token:
+        if not clean_token(token):
+            raise OSError("not a device token")
         head.append(f"Cookie: {COOKIE}={token}")
     request = ("\r\n".join(head) + "\r\n\r\n").encode() + data
     with socket.create_connection((address, int(port)), timeout=left()) as sock:
@@ -224,7 +233,7 @@ class _Replayed:
 def token_from(headers: dict) -> str | None:
     cookie = headers.get("set-cookie") or ""
     match = re.search(rf"{COOKIE}=([^;]+)", cookie)
-    return match[1] if match else None
+    return clean_token(match[1]) if match else None
 
 
 # -- the state ----------------------------------------------------------------------------------------------------
@@ -289,7 +298,7 @@ class Service:
             return {}
         out = {}
         for p, v in raw.items():
-            if not (clean_peer(p) and isinstance(v, dict) and isinstance(v.get("token"), str) and len(v["token"]) <= 100):
+            if not (clean_peer(p) and isinstance(v, dict) and clean_token(v.get("token"))):
                 continue
             out[p] = {"name": clean_name(v.get("name")), "token": v["token"]}
             if v.get("broken") is True:
@@ -308,10 +317,14 @@ class Service:
             path = Path(self.links_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-            with os.fdopen(fd, "w") as f:
-                json.dump(links, f, indent=2)
-            os.chmod(tmp, 0o600)
-            durable.replace(tmp, path)
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(links, f, indent=2)
+                os.chmod(tmp, 0o600)
+                durable.replace(tmp, path)
+            except BaseException:   # (a full card: the half-written temporary file must not stay and fill it further)
+                Path(tmp).unlink(missing_ok=True)
+                raise
 
     def linked(self, peer: str) -> dict | None:
         """The link with Matrix ``peer`` if there is one in use (not one being forgotten)."""
@@ -385,7 +398,7 @@ class Service:
                     link["broken"] = True
             if sure:
                 self._save_links()
-        if status != 200 or not isinstance(answer.get("proof"), str) or not hmac.compare_digest(answer["proof"], want):
+        if status != 200 or not isinstance(answer.get("proof"), str) or not hmac.compare_digest(answer["proof"].encode("utf-8", "replace"), want.encode()):
             raise OSError("that isn't the Matrix linked with")
         self.verified[peer] = at
         self.denied.pop(peer, None)
@@ -481,7 +494,7 @@ class Service:
 
     def joined(self, peer: str, name: str, token: str) -> None:
         """The other end of link_finish: Matrix ``peer`` paired here and sent the token to call it with."""
-        if not clean_peer(peer) or peer == self.me or not isinstance(token, str) or not 20 <= len(token) <= 100:
+        if not clean_peer(peer) or peer == self.me or not clean_token(token):
             raise PlaydateError("That isn't a Matrix's link.", 422)
         with self._lock:
             self.links[peer] = {"name": clean_name(name), "token": token}

@@ -34,7 +34,10 @@ def recv(stream, most_body: int = MOST_BODY) -> tuple[dict, bytes | None]:
     (size,) = struct.unpack(">I", _exactly(stream, 4))
     if size > MOST_HEADER:
         raise WireError("message too big")
-    header = json.loads(_exactly(stream, size))
+    try:
+        header = json.loads(_exactly(stream, size))
+    except (ValueError, RecursionError):    # (not JSON, or nested so deep that reading it ran the stack out)
+        raise WireError("not a message") from None
     if not isinstance(header, dict):
         raise WireError("not a message")
     (size,) = struct.unpack(">I", _exactly(stream, 4))

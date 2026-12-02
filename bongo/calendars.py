@@ -30,6 +30,7 @@ import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -197,14 +198,78 @@ def remove(feed_id: str) -> bool:
 
 # -- reading a calendar -------------------------------------------------------------------------
 
+REDIRECTED = "the calendar link redirects somewhere the Matrix won't follow"
+
+
+class _Refused(Exception):
+    """A redirect to somewhere the Matrix won't go (never shown: it only says which error to give)."""
+
+
+def _internet_https(url: str) -> bool:
+    """Whether a redirect target is an https address on the internet: not http, not a home-network or this-Matrix
+    address, and not a .local / .lan style name (the same checks the importer and the RSS pictures use)."""
+    import ipaddress
+
+    from bongo import linkfetch
+    from bongo.sandbox import gate
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or 443
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme.lower() != "https" or not host or parts.username is not None or parts.password is not None:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return gate.public(host)
+    except ValueError:
+        pass
+    if linkfetch.home_name(host):
+        return False
+    found = gate.look_up(host, port, linkfetch.LOOK_UP_WAIT)
+    return bool(found) and all(gate.public(address) for address in found)   # (a name that can't be looked up is not trusted)
+
+
+def _origin(url: str):
+    """Scheme, host and port of a link, or None if it can't be read."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or {"https": 443, "http": 80}.get(parts.scheme.lower())
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower().rstrip(".")
+    return (parts.scheme.lower(), host, port) if host and port and parts.username is None and parts.password is None else None
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """The link you typed is yours to choose (a calendar on your own network is fine), but where it sends the Matrix on is
+    not: only to another https address on the internet."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        here = _origin(req.full_url)
+        if not (here is not None and _origin(target) == here) and not _internet_https(target):   # (staying on the same scheme, host and port is fine)
+            raise _Refused()
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _opener():
+    return urllib.request.build_opener(_SafeRedirect)
+
+
 def fetch_url(url: str) -> bytes:
     if os.environ.get("BONGO_OFFLINE"):
         raise FeedError("the Matrix is set to stay offline")
     req = urllib.request.Request(url, headers={"User-Agent": "BongoMatrix/3 (calendar)", "Accept": "text/calendar, */*"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with _opener().open(req, timeout=TIMEOUT) as r:
             data = r.read(MAX_BYTES + 1)
+    except _Refused:
+        raise FeedError(REDIRECTED) from None
     except urllib.error.HTTPError as error:
+        if error.code in (301, 302, 303, 307, 308):   # a redirect urllib itself won't take (to file://, ftp://...)
+            raise FeedError(REDIRECTED) from None
         raise FeedError({401: "the calendar asked for a sign-in", 403: "the calendar isn't shared (or the link was reset)",
                          404: "there's no calendar at that link (was it reset?)"}.get(error.code, f"the calendar's server said {error.code}")) from None
     except (OSError, ValueError, http.client.HTTPException):   # their messages can quote the link: never shown

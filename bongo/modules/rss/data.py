@@ -114,10 +114,30 @@ def _image(el) -> str | None:
     return best
 
 
+_REJECTED = "feed rejected: DOCTYPE/ENTITY declarations are not allowed"
+
+
+class _NoDoctype(ET.TreeBuilder):
+    """Refuses a document type declaration (where entities, and so entity tricks, are declared) as the XML parser
+    reads it: whatever the text's encoding, and not fooled by the words inside a CDATA block or a comment."""
+
+    def doctype(self, name, pubid, system):
+        raise ValueError(_REJECTED)
+
+
+def _read(raw: bytes):
+    parser = ET.XMLParser(target=_NoDoctype())
+    try:
+        parser.feed(raw)
+        return parser.close()
+    except ET.ParseError:
+        if re.search(rb"<!(DOCTYPE|ENTITY)", raw, re.IGNORECASE):    # (an entity declared outside any DOCTYPE)
+            raise ValueError(_REJECTED) from None
+        raise
+
+
 def parse(raw: bytes, fetched: float | None = None) -> Feed:
-    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
-        raise ValueError("feed rejected: DOCTYPE/ENTITY declarations are not allowed")
-    root = ET.fromstring(raw)
+    root = _read(raw)
     if _local(root.tag) not in ("rss", "feed", "RDF"):  # RSS 2.0, Atom, RSS 1.0
         raise ValueError(f"not an RSS or Atom feed (the document is <{_local(root.tag)}>)")
     channel = _child(root, "channel")

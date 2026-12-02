@@ -460,7 +460,7 @@ thing it asked for before "I trust" can be ticked, and anyone who agrees accepts
 - **Background.** It runs all the time it is switched on, playlist or no playlist, with the same limits as
   before (memory, disk, output, its own user and files, a low priority). It is never part of drawing the
   panel: a background task that hangs is stopped after 5 seconds and tried again less and less often (5
-  seconds, 30 seconds, 5 minutes, then every half hour), and said in the log once. Switch the module off and
+  seconds, 30 seconds, 5 minutes twice, then every half hour), and said in the log once. Switch the module off and
   it stops.
 - **Controls.** It gets only the controls it named, and each is limited (below), so the worst a broken or
   unkind module can do with them is what its owner could do by leaning on the dashboard's own buttons, more
@@ -591,7 +591,7 @@ MODULE = Module(id="garage_door", name="Garage Door", styles={}, background=Brid
   `stop` are not done. `start` runs again when the module next starts.
 - `tick(now)` gets the Matrix's time (in its time zone). **Do a little and return**: one that takes longer
   than 5 seconds is taken for a hang. Your process is then stopped and started again after a rest (5 seconds,
-  then 30, then 5 minutes, then every half hour), `start` runs again, and anything you kept in memory is
+  then 30, then 5 minutes twice, then every half hour), `start` runs again, and anything you kept in memory is
   gone. The same happens if it crashes. A `tick` that raises is logged and tried again after the same rests,
   without the restart. So: no `time.sleep`, short timeouts on anything that waits (`home_connect(timeout=3)`,
   `sock.settimeout(...)` or a non-blocking socket), and keep what must last in a file in your working folder.

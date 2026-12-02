@@ -23,6 +23,15 @@ def digits(now: dt.datetime, hours: str, seconds: bool = False) -> str:
     return f"{h:02d}{now.minute:02d}" + (f"{now.second:02d}" if seconds else "")
 
 
+def date_text(now: dt.datetime, pattern: str, fallback: str = "%d %b") -> str:
+    """``now`` written with a strftime ``pattern`` taken from the settings. A NUL is dropped (some Pythons refuse it);
+    a pattern the system's strftime still can't use gives ``fallback`` instead of breaking the screen."""
+    try:
+        return now.strftime(str(pattern).replace("\0", ""))
+    except (ValueError, UnicodeError, OverflowError):
+        return now.strftime(fallback)
+
+
 def colon_on(now: dt.datetime) -> bool:
     return now.microsecond < 500_000
 

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]       # the Matrix's folder (the bongo package, resources, venv)
@@ -183,6 +184,65 @@ def _mount(src, target, fstype, flags, data=None):
         raise OSError(error.errno, f"{error.strerror} ({target})") from None
 
 
+MASKED = ("/proc/interrupts",       # which hardware is busy, and how often (a timing side channel, and what's wired up)
+          "/proc/device-tree",      # the board's description (model, serial number); a link into /sys on a Pi
+          "/proc/softirqs")         # per-CPU counts of kernel work (timer, network, block...): a timing side channel; nothing reads it
+# (not /proc/stat and /proc/cpuinfo: Python, numpy and Pillow read them to size themselves, and /dev is as it was.
+# /proc/stat is not emptied but frozen: see ``_freeze_stat``)
+
+
+COUNTED = (b"intr", b"softirq")         # the lines of /proc/stat that count interrupts (per IRQ number, per kind of kernel work)
+
+
+def _zeroed(text: bytes) -> bytes:
+    """/proc/stat with every count on its ``intr`` and ``softirq`` lines set to 0 (the number of fields is kept). Each
+    child takes its own snapshot, so one that was restarted could otherwise take the difference between two
+    snapshots and see which IRQ (another module's button) had fired in between. The ``cpu`` lines and the rest stay."""
+    out = []
+    for line in text.split(b"\n"):
+        head, _, rest = line.partition(b" ")
+        out.append(b" ".join([head] + [b"0"] * len(rest.split())) if head in COUNTED else line)
+    return b"\n".join(out)
+
+
+def _freeze_stat(path="/proc/stat", scratch="/dev/shm") -> None:
+    """Show a copy of ``path`` (``/proc/stat``) taken now, that never changes, in this child's own view. Its
+    ``intr`` and ``softirq`` lines count every interrupt, so they would show a button pressed on another module's
+    device: their counts are zeroed (``_zeroed``). The rest (the CPU lines) is what libraries read to size
+    themselves, and stays in the right shape. Run with a fresh /proc
+    mounted, before the change of user. If it can't be done the file is emptied instead (never left live)."""
+    try:
+        with open(path, "rb") as f:
+            data = _zeroed(f.read())
+        fd, copy = tempfile.mkstemp(prefix=".stat", dir=scratch)    # (the child's own empty scratch, gone with it; not a memfd: the kernel won't bind those)
+        try:
+            os.write(fd, data)
+            os.fchmod(fd, 0o444)
+            _mount(copy, path, None, MS_BIND)
+            _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY)
+        finally:
+            os.close(fd)
+            os.unlink(copy)                      # (what is mounted stays; the name goes, so the module never sees it)
+    except OSError:
+        _mask((path,))
+
+
+def _mask(paths=MASKED) -> None:
+    """Show nothing of each of ``paths`` (in this child's own view of the system): a file reads as empty, a folder is
+    empty. A link is followed, so on a Pi what /proc/device-tree points to is what is covered. Run with a fresh
+    /proc mounted, before the change of user. One that isn't there, or can't be covered, is left (they're a
+    courtesy against prying, not what keeps a module in)."""
+    for path in paths:
+        real = os.path.realpath(path)
+        try:
+            if os.path.isdir(real):
+                _mount("tmpfs", real, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, "size=4k,mode=555")
+            elif os.path.isfile(real):
+                _mount("/dev/null", real, None, MS_BIND)
+        except OSError:
+            pass
+
+
 def _views(spec: dict) -> list[tuple[str, str, bool]]:
     """(from, to, writable) for everything a child may see of the Matrix's own files."""
     root = Path(spec["root"])
@@ -193,6 +253,8 @@ def _views(spec: dict) -> list[tuple[str, str, bool]]:
     prefix = Path(sys.prefix)
     if prefix != Path(sys.base_prefix) or str(prefix).startswith(("/home", "/root")):
         out.append((str(prefix), str(prefix), False))   # the venv (Pillow and the rest)
+    if os.path.isdir(KEPT_OF_SYS):             # /sys is emptied (``_hidden``): only the CPU's own facts (count, caches) are put back
+        out.append((KEPT_OF_SYS, KEPT_OF_SYS, False))
     out.append((spec["dir"], spec["dir"], False))
     out.append((spec["data"], spec["data"], True))
     if spec.get("gate"):                       # the gate's socket alone (reaching it; it checks who's asking)
@@ -204,6 +266,7 @@ def _hidden(spec: dict) -> list[str]:
     """Folders emptied in a child's view (anything kept is put back by ``_views``)."""
     paths = ["/home", "/root", "/etc/bongo", "/var/lib/bongo", spec["root"], str(MATRIX_DATA), str(Path(spec["data"]).parent),
              "/boot", "/mnt", "/media",                  # the boot partition (world-readable: setup files can be on it), mounted cards
+             "/sys",                                        # sensors the kernel publishes (1-Wire, i2c, hwmon, CPU temperature)
              "/run", "/var/run", "/var/lib/dbus",           # the host's sockets (D-Bus, journald...): none reachable
              "/tmp", "/var/tmp", "/dev/shm", "/run/lock"]  # shared places to write: each child gets empty ones
     out = []
@@ -219,6 +282,7 @@ def _loopback_up():
         fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sH14x", b"lo", IFF_UP | IFF_LOOPBACK | IFF_RUNNING))
 
 
+KEPT_OF_SYS = "/sys/devices/system"             # (cpu, node...: what libraries read to size themselves; no sensors)
 SCRATCH = ("/tmp", "/var/tmp", "/dev/shm")       # a child's own small places to write (empty, and gone with it)
 
 
@@ -262,6 +326,8 @@ def _shut_in(spec: dict) -> None:
     except OSError:
         pass                                    # (emptied with the folder it's in: nothing to see)
     _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)   # only its own processes
+    _freeze_stat()
+    _mask()
     if gate:
         _loopback_up()
     try:                                        # short of memory, the kernel ends the module first, not the Matrix
@@ -327,7 +393,11 @@ def relay(gate_path: str, module_id: str) -> int:
         except OSError:
             client.close()
             return
-        threading.Thread(target=pipe, args=(out, client), daemon=True).start()
+        try:
+            threading.Thread(target=pipe, args=(out, client), daemon=True).start()
+        except RuntimeError:                    # no room for another thread (the process limit): this one is turned away
+            client.close(), out.close()
+            return
         pipe(client, out)
         client.close(), out.close()
 
@@ -337,7 +407,11 @@ def relay(gate_path: str, module_id: str) -> int:
                 client, _ = server.accept()
             except OSError:
                 return
-            threading.Thread(target=handle, args=(client,), daemon=True).start()
+            try:
+                threading.Thread(target=handle, args=(client,), daemon=True).start()
+            except RuntimeError:                # no room for another thread: turn this one away and keep accepting
+                client.close()
+                time.sleep(0.1)
 
     threading.Thread(target=accept, daemon=True, name="gate-relay").start()
     url = f"http://127.0.0.1:{port}"

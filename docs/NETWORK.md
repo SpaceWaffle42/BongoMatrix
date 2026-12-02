@@ -16,6 +16,7 @@ How a Matrix gets onto Wi-Fi, stays on it, and is found. The design is the accep
 | A phone joins `Matrix-Setup-XXXX` | The setup page opens by itself (every name looked up on that network answers with the Matrix). If it doesn't, open `10.42.0.1`. |
 | You choose a network on the setup page | The Matrix leaves setup to try it (it has one radio, so the phone drops off for a moment). If it works, it's kept and the panel shows the new address and a code for the dashboard. If not, nothing is kept, setup comes back with the same password, and the page says why. |
 | A cable is plugged in | Counts as connected: setup never opens. |
+| Offline mode is on (Settings > Wi-Fi, "Allow offline") | For a Matrix going where there is no internet. Only allowed once it has been on Wi-Fi at least once. Setup opens for 5 minutes after each start (once it has had 30 seconds to find a saved network), then closes for good: no connect screen keeps coming back, and the panel says "SETUP CLOSED" once. A phone or PC joining the setup network switches offline mode off (the panel says "OFFLINE OFF"). "Keep trying to reconnect" (on by default) keeps nudging saved networks every minute; off, the Wi-Fi radio is switched off. Reopen setup gives another 5 minutes. No update look and no automatic update while it is on. |
 | Its name or address changes | The panel shows the name, address and a dashboard code for 10 s. |
 
 - **Names:** the display name becomes the network name: `Kitchen` is `kitchen.local`. Until it's named it is `matrix-7f3a` (the end of its hardware address).
@@ -30,6 +31,8 @@ How a Matrix gets onto Wi-Fi, stays on it, and is found. The design is the accep
 - **Wi-Fi country:** `wifi_country` in the config (default `GB`; the setup page has a list). Raspberry Pi OS keeps Wi-Fi switched off until a country is set.
 - **Wi-Fi power saving:** turned off at start (`/etc/NetworkManager/conf.d/bongo-wifi-awake.conf`, and `iw` for the network it's on). With it on, the chip misses the broadcasts phones use to find the Matrix, so a phone loses it while a PC that already knew its address doesn't.
 - **One radio:** the check every 5 s only reads what NetworkManager already knows; it never makes the radio look around (a Pi Zero's one radio drops off its network for a moment while it does). Scans happen only while joining or in setup.
+- **Forget:** Settings > Wi-Fi > Forget deletes every saved connection for a network, so the Matrix never joins it again. If it is the one it is on, the Matrix leaves it at once and joins another saved network in range, or opens setup (straight away if none is left).
+- **Join with:** with more than one Wi-Fi adapter (a USB one beside the Pi's own chip), Settings > Wi-Fi > Join with picks the one used for every network; left on automatic, the one that hears the network best (5 GHz first) is used.
 - **Reopen setup:** Settings > Wi-Fi, for a new router or password. Saved networks stay saved.
 
 ## The hub
@@ -41,6 +44,11 @@ Matrix still pairs on its own. Anyone on the same Wi-Fi can see it, so it shows 
 playing, never settings, feeds or messages. While someone previews an unsaved draft on the panel from
 the screen editor, the hub's picture stays the playlist's (a draft can hold private text). If the hub
 is unplugged, the next one takes over within about a minute.
+
+**Same subnet only.** The hub (and playdates, which find each other the same way) only list Matrixes
+on the same /24 subnet: the same first three numbers of the address (`192.168.1.x` sees `192.168.1.y`,
+not `192.168.2.y`). That is how most home routers work. A Matrix on a guest network, a second router or a
+mesh that splits the house into separate networks won't show up, though its own dashboard still works.
 
 ### Updates from the hub
 

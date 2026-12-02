@@ -245,7 +245,7 @@ input[type="time"] { color-scheme: dark; }
 @keyframes import-blink { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .import-steps li.now .dot { animation: none; } }
 .import-review { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 20px; align-items: start; }
-.import-preview { display: block; width: 100%; aspect-ratio: 2 / 1; image-rendering: pixelated; background: #050506; border: 1px solid var(--line); }
+.import-preview { display: block; width: 100%; aspect-ratio: auto;   /* (the picture's own shape: a 128x32 or 64x64 panel's test screen is not 2:1) */ image-rendering: pixelated; background: #050506; border: 1px solid var(--line); }
 .import-facts { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; font-size: 13px; }
 .import-facts dt { color: var(--muted); } .import-facts dd { margin: 0; color: var(--soft); overflow-wrap: anywhere; }
 .import-facts a { color: var(--soft); }
