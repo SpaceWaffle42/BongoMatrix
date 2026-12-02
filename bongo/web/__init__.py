@@ -1066,12 +1066,54 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def hardware_on():
         return cfg.hardware_enabled(load())   # Settings > Device > Hardware (off: modules asking for it still install)
 
+    def hardware_given() -> list[dict]:
+        """Every pin and address given to a module's hardware (bongo/abilities.py ``STORE.assignments``), with the
+        device's label and a pin's header pin, for the Hardware box and the modules' rows. Only the pure rules."""
+        from bongo import abilities
+        from bongo.hardware import rules
+        labels = {(k, f["name"][len(abilities.HW):]): f["label"] for k, info in addons.installed().items() if isinstance(info, dict)
+                  for f in abilities.hardware_fields(info.get("abilities") or {})}
+        return [{**a, "label": labels.get((a["module"], a["name"]), a["name"]),
+                 **({"header": rules.HEADER_PINS.get(a["pin"])} if "pin" in a else {})} for a in abilities.STORE.assignments()]
+
     def addon_list():
         from bongo.sandbox import gate as gates, jail
         blocked = gates._gate.blocked if gates._gate else {}
         on = hardware_on()
-        return {"modules": [addons.public(k, info, blocked.get(k), on) for k, info in sorted(addons.installed().items())],
-                "enforced": jail.can_shut_in()}
+        shown = [addons.public(k, info, blocked.get(k), on) for k, info in sorted(addons.installed().items())]
+        if any("hardware" in m for m in shown):   # what each was given ("uses GPIO 25 and 0x62"; removing it frees them)
+            given = hardware_given()
+            for m in shown:
+                if "hardware" in m:
+                    m["hardware"]["given"] = [a for a in given if a["module"] == m["id"]]
+        return {"modules": shown, "enforced": jail.can_shut_in()}
+
+    # -- Settings > Device > Hardware (hardware-scoping.md, section 7): experimental, untested on real hardware ------
+    @app.get("/api/hardware")
+    def hardware_get():
+        """What the Hardware box shows: the switch, the pins this panel's wiring leaves and who has each, whether I2C
+        is on, what is given to modules, and how many modules ask for hardware. Off, nothing is looked at but the
+        config and the pure rules (inert when off). The helper's state ("helper"), a look for I2C devices ("scan",
+        "can_scan") and the shared sensors come with the helper and the drivers (design steps 7 and 8): until then
+        they are always None, False and []."""
+        from bongo import abilities
+        from bongo.hardware import rules
+        config = load()
+        on = cfg.hardware_enabled(config)
+        panel = config.get("panel") if isinstance(config.get("panel"), dict) else {}
+        gpio = rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel", 1))
+        given = hardware_given()
+        by_pin = {a["pin"]: a for a in given if "pin" in a}
+        asking = sum(1 for info in addons.installed().values()
+                     if isinstance(info, dict) and abilities.asks_hardware(info.get("abilities")))
+        return jsonify({
+            "enabled": on, "experimental": abilities.EXPERIMENTAL, "asking": asking,
+            "panel": {"mapping": panel.get("hardware_mapping"), "rows": panel.get("rows"), "parallel": panel.get("parallel", 1)},
+            "gpio": {"available": gpio.available, "reason": gpio.reason, "spi": gpio.spi,
+                     "pins": [{"gpio": p, "header": rules.HEADER_PINS.get(p), "given": by_pin.get(p)} for p in gpio.free]},
+            # only looked at while it is on: the bus's device node, never opened
+            "i2c": {"on": rules.i2c_bus_present(), "bus": 1, "khz": 100, "reserved": "0x68"} if on else None,
+            "given": given, "helper": None, "can_scan": False, "scan": None, "sensors": []})
 
     @app.get("/api/addons")
     def addons_get():
@@ -1244,6 +1286,15 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         return jsonify(addon_list())
 
     # -- an imported module's own settings (bongo/abilities.py): a card of its own in Settings ----------------
+    def hardware_headers(card: dict) -> dict:
+        """A pin field also says each pin's header pin ("GPIO 19 · header pin 35"), for whoever wires it."""
+        if any(f.get("type") == "gpio" for f in card["fields"]):
+            from bongo.hardware import rules
+            for f in card["fields"]:
+                if f.get("type") == "gpio":
+                    f["headers"] = {p: rules.HEADER_PINS.get(p) for p in rules.HEADER_PINS}
+        return card
+
     def module_card(module_id):
         from bongo import abilities
         from bongo.sandbox import gate as gates
@@ -1255,9 +1306,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         config = load()
         return {"id": module_id, "name": info.get("name"), "description": info.get("description") or "",
                 "on": module_id not in cfg.modules_off(config), "background": bool(asked.get("background")),
-                **abilities.STORE.public(module_id, asked, config.get("panel")),   # (a secret is only ever "set" or not)
+                **hardware_headers(abilities.STORE.public(module_id, asked, config.get("panel"))),   # (a secret is only ever "set" or not)
                 # "Hardware is off on this Matrix" while it is (its pins and addresses can still be given)
-                **({"hardware": abilities.review(asked, cfg.hardware_enabled(config))} if abilities.asks_hardware(asked) else {}),
+                **({"hardware": {**abilities.review(asked, cfg.hardware_enabled(config)), "asked": asked["hardware"]}}
+                   if abilities.asks_hardware(asked) else {}),
                 "status": abilities.STORE.status(module_id) if asked.get("background") else None,
                 # the address it last connected to, or why the gate didn't let it through
                 "home": home, "only_listed": info.get("only_listed", True)}

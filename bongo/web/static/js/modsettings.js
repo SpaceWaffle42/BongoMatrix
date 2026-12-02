@@ -4,6 +4,7 @@
 import { get, put } from './api.js';
 import { h, toast, toggle } from './ui.js';
 import { S, onLeave } from './app.js';
+import { hardwareControl, cardHardwareNote } from './hardware.js';
 
 const EVERY = 5000;   // ms between looks at a module's status line
 
@@ -40,6 +41,7 @@ function secretField(f, id, changed) {
 /** One field as a control: { el (what goes in the form), value() (what to send, undefined: nothing), wide }. */
 function control(f, id, changed) {
   if (f.type === 'secret') return secretField(f, id, changed);
+  if (f.type === 'gpio' || f.type === 'i2c') return { ...hardwareControl(f, id, changed), hardware: true };   // (a pin or an address: js/hardware.js)
   if (f.type === 'bool') {
     let on = !!f.value;
     return { el: toggle(on, f.label, (next) => { on = next; changed(); }), value: () => on, wide: true };
@@ -96,9 +98,13 @@ export function moduleCard(m) {
     const made = data.fields.map((f) => ({ f, ...control(f, `mod-${m.id}-${f.name}`, changed) }));
     const boxes = made.filter((c) => !c.wide).map((c) => h('div', { class: 'field-col' },
       h('label', { for: `mod-${m.id}-${c.f.name}` }, c.f.label), c.el, c.f.note ? h('span', { class: 'tiny muted' }, c.f.note) : null));
-    const switches = made.filter((c) => c.wide).map((c) => h('div', { class: 'stack-s' }, c.el, c.f.note ? h('span', { class: 'tiny muted' }, c.f.note) : null));
+    const switches = made.filter((c) => c.wide && !c.hardware).map((c) => h('div', { class: 'stack-s' }, c.el, c.f.note ? h('span', { class: 'tiny muted' }, c.f.note) : null));
+    // the pins and addresses given to its hardware (hardware-scoping.md, section 7): under a heading of their own
+    const hardware = made.filter((c) => c.hardware).map((c) => c.el);
+    const hwNote = cardHardwareNote(data.hardware, data.hardware?.asked);
     const form = h('form', { class: 'stack', novalidate: true },
       boxes.length ? h('div', { class: 'grid-2' }, boxes) : null, ...switches,
+      hardware.length || hwNote ? h('h3', { class: 'hw-head4' }, 'Hardware') : null, hwNote, ...hardware,
       made.length ? h('div', { class: 'row end' }, save) : null);
     form.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -109,12 +115,13 @@ export function moduleCard(m) {
         const res = await put(`/api/addons/${m.id}/settings`, { values });
         toast(`${m.name} settings saved`, 'success');
         show(res);
+        if (res.hardware) document.dispatchEvent(new CustomEvent('bongo:hardware-given'));   // (its row and the Hardware box say what it uses)
       } catch (e) { toast(e.message, 'error', 8000); save.disabled = false; }
     };
     paintLive(data);
     const table = data.table ? [h('span', { class: 'field-label' }, data.table.title),
       h('div', { class: 'fact-list' }, data.table.rows.map(([what, tag]) => h('div', { class: 'fact-row' }, h('span', null, what), tag ? h('span', { class: 'muted' }, tag) : null)))] : [];
-    body.replaceChildren(form, live, ...table, data.note ? h('p', { class: 'muted tiny flush' }, data.note) : null);
+    body.replaceChildren(...[form, live, ...table, data.note ? h('p', { class: 'muted tiny flush' }, data.note) : null].filter(Boolean));   // (a null would show as "null")
   }
 
   async function look() {   // the status line only: nothing typed in the form is touched
