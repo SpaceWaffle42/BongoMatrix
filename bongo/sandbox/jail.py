@@ -185,8 +185,46 @@ def _mount(src, target, fstype, flags, data=None):
 
 
 MASKED = ("/proc/interrupts",       # which hardware is busy, and how often (a timing side channel, and what's wired up)
-          "/proc/device-tree")      # the board's description (model, serial number); a link into /sys on a Pi
-# (not /proc/stat and /proc/cpuinfo: Python, numpy and Pillow read them to size themselves, and /dev is as it was)
+          "/proc/device-tree",      # the board's description (model, serial number); a link into /sys on a Pi
+          "/proc/softirqs")         # per-CPU counts of kernel work (timer, network, block...): a timing side channel; nothing reads it
+# (not /proc/stat and /proc/cpuinfo: Python, numpy and Pillow read them to size themselves, and /dev is as it was.
+# /proc/stat is not emptied but frozen: see ``_freeze_stat``)
+
+
+COUNTED = (b"intr", b"softirq")         # the lines of /proc/stat that count interrupts (per IRQ number, per kind of kernel work)
+
+
+def _zeroed(text: bytes) -> bytes:
+    """/proc/stat with every count on its ``intr`` and ``softirq`` lines set to 0 (the number of fields is kept). Each
+    child takes its own snapshot, so one that was restarted could otherwise take the difference between two
+    snapshots and see which IRQ (another module's button) had fired in between. The ``cpu`` lines and the rest stay."""
+    out = []
+    for line in text.split(b"\n"):
+        head, _, rest = line.partition(b" ")
+        out.append(b" ".join([head] + [b"0"] * len(rest.split())) if head in COUNTED else line)
+    return b"\n".join(out)
+
+
+def _freeze_stat(path="/proc/stat", scratch="/dev/shm") -> None:
+    """Show a copy of ``path`` (``/proc/stat``) taken now, that never changes, in this child's own view. Its
+    ``intr`` and ``softirq`` lines count every interrupt, so they would show a button pressed on another module's
+    device: their counts are zeroed (``_zeroed``). The rest (the CPU lines) is what libraries read to size
+    themselves, and stays in the right shape. Run with a fresh /proc
+    mounted, before the change of user. If it can't be done the file is emptied instead (never left live)."""
+    try:
+        with open(path, "rb") as f:
+            data = _zeroed(f.read())
+        fd, copy = tempfile.mkstemp(prefix=".stat", dir=scratch)    # (the child's own empty scratch, gone with it; not a memfd: the kernel won't bind those)
+        try:
+            os.write(fd, data)
+            os.fchmod(fd, 0o444)
+            _mount(copy, path, None, MS_BIND)
+            _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY)
+        finally:
+            os.close(fd)
+            os.unlink(copy)                      # (what is mounted stays; the name goes, so the module never sees it)
+    except OSError:
+        _mask((path,))
 
 
 def _mask(paths=MASKED) -> None:
@@ -288,6 +326,7 @@ def _shut_in(spec: dict) -> None:
     except OSError:
         pass                                    # (emptied with the folder it's in: nothing to see)
     _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)   # only its own processes
+    _freeze_stat()
     _mask()
     if gate:
         _loopback_up()
