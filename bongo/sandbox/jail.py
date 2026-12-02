@@ -184,6 +184,27 @@ def _mount(src, target, fstype, flags, data=None):
         raise OSError(error.errno, f"{error.strerror} ({target})") from None
 
 
+MASKED = ("/proc/interrupts",       # which hardware is busy, and how often (a timing side channel, and what's wired up)
+          "/proc/device-tree")      # the board's description (model, serial number); a link into /sys on a Pi
+# (not /proc/stat and /proc/cpuinfo: Python, numpy and Pillow read them to size themselves, and /dev is as it was)
+
+
+def _mask(paths=MASKED) -> None:
+    """Show nothing of each of ``paths`` (in this child's own view of the system): a file reads as empty, a folder is
+    empty. A link is followed, so on a Pi what /proc/device-tree points to is what is covered. Run with a fresh
+    /proc mounted, before the change of user. One that isn't there, or can't be covered, is left (they're a
+    courtesy against prying, not what keeps a module in)."""
+    for path in paths:
+        real = os.path.realpath(path)
+        try:
+            if os.path.isdir(real):
+                _mount("tmpfs", real, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, "size=4k,mode=555")
+            elif os.path.isfile(real):
+                _mount("/dev/null", real, None, MS_BIND)
+        except OSError:
+            pass
+
+
 def _views(spec: dict) -> list[tuple[str, str, bool]]:
     """(from, to, writable) for everything a child may see of the Matrix's own files."""
     root = Path(spec["root"])
@@ -267,6 +288,7 @@ def _shut_in(spec: dict) -> None:
     except OSError:
         pass                                    # (emptied with the folder it's in: nothing to see)
     _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)   # only its own processes
+    _mask()
     if gate:
         _loopback_up()
     try:                                        # short of memory, the kernel ends the module first, not the Matrix
