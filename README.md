@@ -116,6 +116,8 @@ Things to know:
   Pi that runs the display as a service, so in a container they say so. After changing a panel setting, run
   `sudo docker compose restart matrix`. The "Keep these panel settings?" question still appears, but when it puts the old
   settings back it can't restart the display for you: run that command again.
+* **Imported modules haven't been tried in a container yet.** The protective jail they run in has only been tested on a Pi
+  running the display as a service (Way 1). Until that is checked, use Way 1 if you want to import modules.
 * **Update by rebuilding:** `git pull && sudo docker compose up -d --build` (Settings → Software can't show the commit in a container). The Update button in Settings → Software needs the
   updater service of Way 1 and does nothing in a container.
 * `sudo docker compose logs -f matrix` shows what it says; `sudo docker compose down` stops it.
