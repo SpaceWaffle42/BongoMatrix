@@ -42,6 +42,11 @@ playing, never settings, feeds or messages. While someone previews an unsaved dr
 the screen editor, the hub's picture stays the playlist's (a draft can hold private text). If the hub
 is unplugged, the next one takes over within about a minute.
 
+**Same subnet only.** The hub (and playdates, which find each other the same way) only list Matrixes
+on the same /24 subnet: the same first three numbers of the address (`192.168.1.x` sees `192.168.1.y`,
+not `192.168.2.y`). That is how most home routers work. A Matrix on a guest network, a second router or a
+mesh that splits the house into separate networks won't show up, though its own dashboard still works.
+
 ### Updates from the hub
 
 Each card says which build its Matrix runs (the short commit Settings > Software shows) and

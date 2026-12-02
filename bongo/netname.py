@@ -405,6 +405,7 @@ class Watch:
         self.suffix = suffix or mac_suffix()
         self.get_address, self.set_host, self.publish = get_address, set_host, publish
         self.seen: tuple | None = None
+        self.publish_failed = False
         self.started = time.time() if started is None else started
         self.paired = paired   # whether any browser has paired: until one has, the address keeps coming back
 
@@ -424,8 +425,15 @@ class Watch:
         if self.seen is None or self.seen[0] != host:
             self.set_host(host)
         if self.seen is None or self.seen[1] != name:
-            self.publish(name, self.port, self.version, self.suffix, started=self.started)
-        self.seen = (host, name, ip)
+            try:
+                self.publish(name, self.port, self.version, self.suffix, started=self.started)
+            except (OSError, ValueError) as error:   # a full card, a damaged old file (UnicodeDecodeError is a ValueError)
+                if not self.publish_failed:           # (once: it is tried again only when the name changes)
+                    log.warning("couldn't announce the network name: %s", error)
+                self.publish_failed = True
+            else:
+                self.publish_failed = False
+        self.seen = (host, name, ip)   # (also when announcing failed: the address screen shows, and the check stops retrying)
         if ip:
             self.screen.show(name, ip, self.url(ip), host, FIRST_SECONDS if not self.paired() else SHOW_SECONDS)
             log.info("on the network as %s.local, %s", host, ip)

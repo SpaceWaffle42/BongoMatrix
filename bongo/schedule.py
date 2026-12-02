@@ -269,11 +269,6 @@ class Schedule:
                   .astimezone(dt.timezone.utc) - utc).total_seconds() for day in (0, 1) for fold in (0, 1))
         return min(s for s in ahead if s > 0)
 
-    def brightness(self, now: dt.datetime) -> int | None:
-        if self.asleep(now) and self.sleep_brightness is not None:
-            return self.sleep_brightness
-        return self.day_brightness
-
     # -- brightness through the day (bongo/daylight.py) ----------------------------------------
     def since_sleep(self, now: dt.datetime) -> float | None:
         """Seconds since the sleep hours last ended, by the clock on the wall (None: no sleep hours, or it's them now)."""
@@ -318,6 +313,3 @@ class Schedule:
         if seconds is not None:
             ahead.append(when + dt.timedelta(seconds=seconds))
         return min(ahead, default=None)
-
-    def playlist(self, now: dt.datetime, day: list[Entry]) -> list[Entry]:
-        return self.sleep_playlist if self.asleep(now) else day

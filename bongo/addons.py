@@ -49,6 +49,8 @@ MOST_FILES = 500
 MOST_LISTED = 5000               # entries in a whole repository's archive (each module in it still MOST_FILES)
 FIRST_UID = 61000                # each imported module runs as a user of its own: 61000 + n
 ID = re.compile(r"[a-z][a-z0-9_]{1,31}")
+TRIAL_PREFIX = "try-"     # a test screen's child is named with it: a "-" is not allowed in a module's id, so a trial
+                          # can never share a name (child, network permission) with an installed module
 SITE = re.compile(r"(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z][a-z0-9-]*[a-z0-9](:\d{1,5})?")
 # "*." can't cover a whole public suffix or a hosting service where anyone can have a name
 TOO_WIDE = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "co.nz", "co.jp", "com.br", "co.za", "co.in",
@@ -485,7 +487,7 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
 
     module_id = manifest["id"]
     asked = manifest.get("abilities") or {}
-    spec = {"id": f"try_{module_id}"[:40], "module_id": module_id, "dir": str(dest), "data": str(dest.parent / "work"), "uid": uid,
+    spec = {"id": TRIAL_PREFIX + module_id, "module_id": module_id, "dir": str(dest), "data": str(dest.parent / "work"), "uid": uid,
             "net": "gate", "sites": manifest["sites"],
             # not trusted yet: its screens are tried with its settings' defaults (never what was typed into an
             # installed version), its background task isn't run, and it has no home-network address

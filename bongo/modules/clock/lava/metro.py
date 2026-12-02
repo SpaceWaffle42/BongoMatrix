@@ -9,7 +9,7 @@ from bongo.fonts import align_x, middle, names
 from bongo.module import Style
 from bongo.scroll import Scrolls
 
-from ..common import hm
+from ..common import date_text, hm
 from .field import field
 from .glide import Glides
 from .palettes import METRO, METRO_SWATCHES, enabled_custom, metro_from, rgb
@@ -135,7 +135,7 @@ class Metro(Glides, Scrolls, Style):
                            s["time_align"], time_y, p["text"]))
         scrolling = None    # a date too long for the width, even in a smaller font: it scrolls (and is read through)
         if show_date:
-            date = now.strftime(s["date_format"])
+            date = date_text(now, s["date_format"])
             date = date.upper() if s["uppercase_date"] else date
             auto = s["time_y"] is None and s["date_y"] is None and s["show_time"]   # (your own positions: your call)
             font, fits = date_font(self.ctx.fonts, self.date_font, date, w, date_y - time_y - 1 if auto else None)

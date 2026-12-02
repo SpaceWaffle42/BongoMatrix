@@ -713,11 +713,28 @@ def restart_service() -> None:
     subprocess.run(["systemctl", "restart", SERVICE], check=True, timeout=RESTART_TIMEOUT)
 
 
-def dashboard_answers(port: int):
+LOCAL = "127.0.0.1"
+
+
+def health_host(config: dict) -> str:
+    """Where to ask the dashboard how the display is: the address it was told to listen on (``web.host``), or this
+    machine when that is "every address" (0.0.0.0, "::", empty) or not something that can be an address. A dashboard
+    set to listen on one address only does not answer on 127.0.0.1, which used to roll back every update."""
+    web = config.get("web") if isinstance(config, dict) else None
+    host = web.get("host") if isinstance(web, dict) else None
+    if not isinstance(host, str):
+        return LOCAL
+    host = host.strip().strip("[]")
+    if host in ("", "0.0.0.0", "::") or not re.fullmatch(r"[A-Za-z0-9._:-]{1,253}", host):
+        return LOCAL
+    return f"[{host}]" if ":" in host else host
+
+
+def dashboard_answers(port: int, host: str = LOCAL):
     """What the display says of itself: its /api/health answer; True from a version too old to have
     one (its dashboard answering is all there is to go on); None when nothing answers."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as r:
+        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=3) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as error:
         return True if error.code == 404 else None
@@ -873,9 +890,10 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
     url, branch = source(config)
     port = (config.get("web") or {}).get("port", 5000)
     if health is None:
-        before = dashboard_answers(port)   # was the version being replaced showing frames? If it wasn't (a config
+        host = health_host(config)
+        before = dashboard_answers(port, host)   # was the version being replaced showing frames? If it wasn't (a config
         dark = isinstance(before, dict) and before.get("frames") == 0   # that can't play), the new one needn't either
-        health = lambda: healthy(port, need_frames=not dark)   # noqa: E731
+        health = lambda: healthy(port, need_frames=not dark, check=lambda p: dashboard_answers(p, host))   # noqa: E731
     data.mkdir(parents=True, exist_ok=True)
     with open(data / "update.lock", "w") as lock:
         try:

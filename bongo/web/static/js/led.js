@@ -10,7 +10,12 @@ const sctx = scratch.getContext('2d', { willReadFrequently: true });
  * tintHidden washes the masked-off border red so you can see which LEDs go dark.
  */
 export function drawLed(canvas, img, { safeArea, showSafe = false, tintHidden = false, panel } = {}) {
-  const W = panel?.width || 64, H = panel?.height || 32;
+  // the panel's size if the page knows it, else the picture's own (the little previews in the playlist and editor are
+  // given none), else 64x32. The box is made the same shape: the page's CSS only knows 2:1.
+  // (no signal and no size given: the shape the canvas already has, so a wide or square panel is not flipped to 2:1 meanwhile)
+  const kept = !panel && !img ? (canvas.dataset.shape || '').split('x').map(Number) : [];
+  const W = panel?.width || img?.naturalWidth || img?.width || kept[0] || 64, H = panel?.height || img?.naturalHeight || img?.height || kept[1] || 32;
+  if (canvas.dataset.shape !== `${W}x${H}`) { canvas.dataset.shape = `${W}x${H}`; canvas.style.aspectRatio = `${W} / ${H}`; }
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const cssW = canvas.clientWidth;
   if (!cssW) return;  // not laid out (hidden tab); next tick will draw

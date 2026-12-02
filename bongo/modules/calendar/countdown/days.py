@@ -20,7 +20,6 @@ class Days(Base, Style):
         return min(self.small.width(text), self.tiny.width(text)) <= self.ctx.width - 2
 
     def render(self, now):
-        s = self.settings
         picked = self.pick(now)
         if picked is None:
             return self.idle_frame(now)

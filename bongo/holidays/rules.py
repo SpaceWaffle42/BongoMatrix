@@ -1,6 +1,6 @@
 """Gregorian date rules, written as short specs (your own Calendar dates use them too):
 
-    "MM-DD" | "easter[+N|-N]" | "orthodox_easter[+N|-N]" | "<1st|2nd|3rd|4th|5th|last>-<mon..sun>-MM"
+    "MM-DD" | "easter[+N|-N]" | "orthodox_easter[+N|-N]" | "<1st|2nd|3rd|4th|last>-<mon..sun>-MM"
     | "MM-DD!sub"   ("!sub": the UK bank-holiday move off a weekend)
 """
 from __future__ import annotations

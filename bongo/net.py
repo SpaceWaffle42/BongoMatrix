@@ -396,14 +396,15 @@ class Manager:
         except RuntimeError as error:
             log.info("couldn't switch Wi-Fi on: %s", error)
 
-    def scan(self, rescan: bool | None = None) -> list[Network]:
+    def scan(self, rescan: bool | None = None, mark_saved: bool = True) -> list[Network]:
         """Networks in range, strongest first, one entry per name. ``rescan``: True looks around now; False
         only reads what the radio last saw; None lets NetworkManager decide (it looks if its list is over 30 s
-        old). Looking around takes the Pi Zero's one radio off its network for a moment."""
+        old). Looking around takes the Pi Zero's one radio off its network for a moment. ``mark_saved`` False
+        skips the question "which of them are saved" (one more nmcli run): ``Network.saved`` is then False."""
         args = ["-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,DEVICE,FREQ", "device", "wifi", "list"]
         if rescan is not None:
             args += ["--rescan", "yes" if rescan else "no"]
-        saved, seen, heard = set(self.saved_networks()), {}, {}
+        saved, seen, heard = set(self.saved_networks()) if mark_saved else set(), {}, {}
         for ln in self.run(*args).splitlines():
             active, ssid, signal, security, device, freq = (fields(ln) + [""] * 6)[:6]
             if not ssid:
@@ -437,7 +438,7 @@ class Manager:
             if kind == "ethernet":
                 online = wired = True
             elif kind == "wifi":
-                active = [n for n in self.scan(rescan=False) if n.active]   # (every 5 s: never a scan)
+                active = [n for n in self.scan(rescan=False, mark_saved=False) if n.active]   # (every 5 s: never a scan, and only the one it is on is wanted)
                 if active and active[0].ssid:
                     online, ssid = True, active[0].ssid
         if found and self.wifi not in found:   # the adapter it first saw was unplugged (a USB one): use one that is here

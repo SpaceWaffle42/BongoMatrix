@@ -182,14 +182,37 @@ def _hardware(config):
         sys.exit(f"bongo: {error}")
 
 
-def notice_after_boot(live, wait: float = 300.0, sleep=time.sleep, clock=time.monotonic) -> None:
+def sleeping_now(config_path) -> bool:
+    """Whether the saved config says it is the Matrix's sleep hours right now (False: no sleep hours, or a config that can't say)."""
+    try:
+        from zoneinfo import ZoneInfo
+        config = cfg.load(config_path)
+        rule = Schedule.from_config(config)
+        return bool(rule.sleeps and rule.asleep(dt.datetime.now(ZoneInfo(config["timezone"]) if config.get("timezone") else None)))
+    except Exception:  # noqa: BLE001 - a config that can't say: not asleep
+        return False
+
+
+def notice_after_boot(live, wait: float = 300.0, sleep=time.sleep, clock=time.monotonic, asleep=lambda: False,
+                      recheck: float = 60.0) -> None:
     """Settings > Device, "Say when it comes back after losing power": "Back after a power cut" for 10 s, once the
-    boot screen has had its turn (it always plays first), or after ``wait`` seconds whatever is on."""
+    boot screen has had its turn (it always plays first), or after ``wait`` seconds whatever is on. In the sleep hours
+    (``asleep()``) it waits for them to end first, and then shows once: it would light the panel at full brightness."""
     from bongo.player import Entry
     start = clock()
     while live.index is None and clock() - start < wait:
         sleep(1)
+    while asleep():
+        sleep(recheck)
     live.push(Entry(module="text", style="static", seconds=10, settings={"text": "Back after a power cut"}))
+
+
+def start_with_guard(config: dict, guard) -> None:
+    """Take the panel settings the panel check says to run with, and the safe area with them: when it puts a trial back it
+    also clears margins that no longer fit the old size, and keeping the margins loaded earlier would leave a safe area
+    with nothing in it (a blank panel)."""
+    started = guard.at_start()
+    config["panel"], config["safe_area"] = started["panel"], started["safe_area"]
 
 
 PLAYED = 50       # frames a config must show before a failure is no longer blamed on it (a few seconds)...
@@ -254,6 +277,8 @@ def main(argv=None) -> int:
     preview.add_argument("--out", default="preview.gif")
     preview.add_argument("--set", action="append", default=[], type=_setting, metavar="KEY=VALUE")
     preview.add_argument("--seed", type=int, default=1)
+    preview.add_argument("--size", default="64x32", choices=("64x32", "128x32", "64x64"),
+                         help="the panel to preview: 64x32 (default), 128x32 or 64x64")
     preview.add_argument("--safe-area", type=_margins, metavar="T,R,B,L",
                          help="preview inside a safe area; the hidden border is tinted")
     calibrate = sub.add_parser("calibrate")
@@ -338,10 +363,11 @@ def main(argv=None) -> int:
     if args.command == "preview":
         import random
 
-        area = SafeArea(**(args.safe_area or {}))
+        cols, rows = (int(n) for n in args.size.split("x"))
+        area = SafeArea(**(args.safe_area or {}), panel_width=cols, panel_height=rows)
         ctx = Context(width=area.width, height=area.height, rng=random.Random(args.seed))
         style = modules[args.module].create(args.style, dict(args.set), ctx)
-        panel = RecordingPanel()
+        panel = RecordingPanel(cols, rows)
         start = dt.datetime.now()
         for i in range(int(args.seconds * style.fps)):
             frame = style.render(start + dt.timedelta(seconds=i / style.fps))
@@ -396,7 +422,7 @@ def main(argv=None) -> int:
     from bongo import panelguard
     guard = panelguard.Guard(args.config)
     panelguard.install(guard)
-    config["panel"] = guard.at_start()["panel"]   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
+    start_with_guard(config, guard)   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
     problems = cfg.validate(config, modules)
     for problem in problems:
         logging.error(problem)
@@ -441,7 +467,8 @@ def main(argv=None) -> int:
              overlays=Overlays.from_config(config, modules, factory))
 
     if started_how == "power" and config.get("power_notice") is True:
-        threading.Thread(target=notice_after_boot, args=(live,), daemon=True, name="power-notice").start()
+        threading.Thread(target=notice_after_boot, args=(live,), kwargs={"asleep": lambda: sleeping_now(args.config)},
+                         daemon=True, name="power-notice").start()
     try:
         keep_playing(config, Path(args.config), modules, live, play_config)
     except KeyboardInterrupt:

@@ -48,6 +48,8 @@ FILE = Path(os.environ.get("BONGO_SPOTIFY", paths.DATA / "spotify.json"))
 POLL = 5.0                      # seconds between "what's playing?" checks while a screen asks
 _lock = threading.Lock()
 _pending: dict[str, str] = {}   # sign-in in progress: state -> PKCE verifier (and client id)
+_account = 0                    # counts every disconnect and sign-in: an answer from Spotify that was asked for
+                                # before one of them is for an account that is gone, and is dropped
 
 
 @dataclass(frozen=True)
@@ -84,8 +86,10 @@ def connected() -> bool:
 
 
 def forget() -> None:
-    FILE.unlink(missing_ok=True)
+    global _account
     with _lock:
+        _account += 1
+        FILE.unlink(missing_ok=True)
         _now.clear()
 
 
@@ -131,13 +135,17 @@ def finish(pasted: str) -> None:
                                    "client_id": pending["client_id"], "code_verifier": pending["verifier"]})
     except urllib.error.HTTPError as error:
         raise ValueError(f"Spotify refused the sign-in ({error.code}); check the redirect URI is exactly {REDIRECT}") from None
-    save({"client_id": pending["client_id"], "refresh_token": tokens["refresh_token"],
-          "access_token": tokens["access_token"], "expires": time.time() + tokens.get("expires_in", 3600) - 60})
+    global _account
     with _lock:
+        _account += 1
+        save({"client_id": pending["client_id"], "refresh_token": tokens["refresh_token"],
+              "access_token": tokens["access_token"], "expires": time.time() + tokens.get("expires_in", 3600) - 60})
         _pending.clear()
 
 
 def access_token() -> str | None:
+    with _lock:
+        account = _account
     data = load()
     if not data.get("refresh_token"):
         return None
@@ -148,7 +156,10 @@ def access_token() -> str | None:
     data.update(access_token=tokens["access_token"], expires=time.time() + tokens.get("expires_in", 3600) - 60)
     if tokens.get("refresh_token"):                          # Spotify may hand out a new one
         data["refresh_token"] = tokens["refresh_token"]
-    save(data)
+    with _lock:
+        if account != _account:      # disconnected (or signed in again) while Spotify was answering: keep none of it
+            return None
+        save(data)
     return data["access_token"]
 
 
@@ -176,6 +187,8 @@ _now: dict = {}                 # {"track", "checked": started, "ok": last answe
 
 
 def _check() -> None:
+    with _lock:
+        account = _account
     try:
         token = access_token()
         track = parse(get_json(PLAYING, token), time.time()) if token else None
@@ -187,6 +200,8 @@ def _check() -> None:
             except Exception as error:  # noqa: BLE001 - the cover host down, or a picture that won't open: the song still shows
                 log.debug("Spotify cover not loaded: %s", type(error).__name__)
         with _lock:
+            if account != _account:                          # disconnected while asking: nothing of it is kept
+                return
             _now.update(track=track, ok=time.time(), refused=False)
             if art is not None:
                 _now["art"] = {track.art_url: art}           # just the current cover

@@ -174,12 +174,15 @@ def problems(rule) -> list[str]:
     if not isinstance(rule, dict) or set(rule) - {"kind", "name", "coat", "collar", "dress_up", "decor", "playdates"}:
         return ["pet: must be an object with kind, name, coat, collar, dress_up, decor and playdates"]
     out = []
+    kind = rule.get("kind", Pet.kind)
+    if not isinstance(kind, str):   # (a list or object where the name goes: said, never looked up: it can't be a key)
+        kind = ""
     if rule.get("kind", Pet.kind) not in kinds():
         out.append(f"pet.kind: one of {', '.join(kinds())}")
-    elif rule.get("coat") not in (None, "") and rule.get("coat") not in coats(rule.get("kind", Pet.kind)):
-        out.append(f"pet.coat: one of the {rule.get('kind', Pet.kind)}'s coats")
-    if rule.get("collar") not in (None, "") and rule.get("collar") not in collars(rule.get("kind", Pet.kind)):
-        out.append(f"pet.collar: none, or one of {', '.join(collars(rule.get('kind', Pet.kind))) or 'no colours for this animal'}")
+    elif rule.get("coat") not in (None, "") and rule.get("coat") not in coats(kind):
+        out.append(f"pet.coat: one of the {kind}'s coats")
+    if rule.get("collar") not in (None, "") and rule.get("collar") not in collars(kind):
+        out.append(f"pet.collar: none, or one of {', '.join(collars(kind)) or 'no colours for this animal'}")
     if "dress_up" in rule and not isinstance(rule["dress_up"], bool):
         out.append("pet.dress_up: true or false")
     name = rule.get("name", Pet.name)

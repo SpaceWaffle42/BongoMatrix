@@ -54,7 +54,7 @@ class Flip(Base, Style):
         return out
 
     def render(self, now):
-        s, w, h = self.settings, self.ctx.width, self.ctx.height
+        w, h = self.ctx.width, self.ctx.height
         picked = self.pick(now)
         if picked is None:
             return self.idle_frame(now)

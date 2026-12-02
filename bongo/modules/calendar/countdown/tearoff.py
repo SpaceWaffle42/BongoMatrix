@@ -14,7 +14,7 @@ class Tearoff(Base, Style):
         self.small = self.ctx.fonts("tom-thumb")
 
     def render(self, now):
-        s, w, h = self.settings, self.ctx.width, self.ctx.height
+        w, h = self.ctx.width, self.ctx.height
         picked = self.pick(now)
         if picked is None:
             return self.idle_frame(now)

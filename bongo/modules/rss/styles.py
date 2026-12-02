@@ -316,8 +316,25 @@ class Picture(_News):
     when it's longer than the space. Stories without a picture get a tinted tile instead."""
     defaults = {"rotate_seconds": 10, "text_speed": 50}   # (its text moves a line at a time: no scroll speed)
 
+    TILES = 12   # how many finished tiles are kept (a few stories' worth, and a size change leaves the old ones to fall out)
+
     def tile(self, item, side):
+        """The story's square: its picture (shrunk and centre-cropped) or a tinted letter. Made once and kept
+        (the shrinking is slow, and this is asked for on every frame); the caller gets its own copy."""
         thumb = data.image(item.image)
+        letter = None if thumb is not None else (item.source or "N")[:1].upper()
+        key = (item.image, side) if thumb is not None else (letter, side)
+        kept = self.__dict__.setdefault("_tiles", {})
+        hit = kept.get(key)
+        if hit is not None and hit[0] is thumb:   # (the same loaded picture: a reloaded one is a new object and is made again)
+            return hit[1].copy()
+        made = self._make_tile(thumb, letter, side)
+        while len(kept) >= self.TILES:
+            kept.pop(next(iter(kept)))
+        kept[key] = (thumb, made)
+        return made.copy()
+
+    def _make_tile(self, thumb, letter, side):
         if thumb is not None:
             k = max(side / thumb.width, side / thumb.height)
             size = (max(side, round(thumb.width * k)), max(side, round(thumb.height * k)))
@@ -325,7 +342,6 @@ class Picture(_News):
             x, y = (size[0] - side) // 2, (size[1] - side) // 2
             return big.crop((x, y, x + side, y + side))
         img = Image.new("RGB", (side, side), mix(self.bg_bottom, self.accent, 0.18))
-        letter = (item.source or "N")[:1].upper()
         font = next((f for f in self.sizes if f.width(letter) <= side - 4 and f.cap <= side - 4), self.tiny)
         font.draw(img, (side - font.width(letter)) // 2, middle(font, side), letter, mix(self.bg_bottom, self.accent, 0.7))
         return img

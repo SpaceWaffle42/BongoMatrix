@@ -384,7 +384,7 @@ function renderPlaylist() {
         } }, icon('trash'))));
     handle.addEventListener('pointerdown', (ev) => startDrag(ev, art, handle));
     if (mod) {
-      loops.push(new FrameLoop(canvas, { path: () => previewPath(e), interval: reducedMotion() ? Infinity : 500 }));
+      loops.push(new FrameLoop(canvas, { path: () => previewPath(e), interval: reducedMotion() ? Infinity : 1000 }));
     }
     return art;
   }

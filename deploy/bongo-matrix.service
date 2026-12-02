@@ -16,6 +16,9 @@ NotifyAccess=main
 WatchdogSec=60
 TimeoutStartSec=180
 WorkingDirectory=/home/admin/matrix
+# The "+" runs this outside the sandbox below: ReadWritePaths= names data/, and without that folder the
+# service doesn't start at all (status 226/NAMESPACE).
+ExecStartPre=+/bin/mkdir -p /home/admin/matrix/data
 ExecStart=/home/admin/matrix/venv/bin/python -m bongo run
 Restart=on-failure
 RestartSec=3

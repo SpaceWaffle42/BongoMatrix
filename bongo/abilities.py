@@ -324,8 +324,13 @@ def _value(field: dict, value):
 
 def status_text(value) -> str:
     """A module's one-line status, made safe to show: plain text on one line, no longer than ``MAX_STATUS``."""
-    text = " ".join("".join(c if c.isprintable() else " " for c in str(value)).split())
+    text = _one_line(value)
     return text[:MAX_STATUS - 1] + "…" if len(text) > MAX_STATUS else text
+
+
+def _one_line(value) -> str:
+    """``value`` as plain text on one line, not yet cut (what's far past the cut is dropped, so it can't be huge)."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(value)[:16 * MAX_STATUS]).split())
 
 
 class Store:
@@ -485,7 +490,7 @@ class Store:
         """A module's status line (``by`` "module": what it reported; "matrix": the Matrix speaking of it).
         Never with one of its secrets in it."""
         from bongo import private
-        text = status_text(private.hide(module_id, status_text(text)))
+        text = status_text(private.hide(module_id, _one_line(text)))   # (secrets hidden first: a cut could leave half of one)
         with self.lock:
             if text:
                 self.statuses[module_id] = {"text": text, "ok": bool(ok), "by": by, "at": time.time()}

@@ -34,7 +34,7 @@ class Big(Style):
         colon_w = 6                                          # a 2 px colon with 2 px each side
         for name in (self.settings["font"], *self.SMALLER):   # the chosen font, or the biggest that fits
             big = self.ctx.fonts(name)
-            wh, wm = big.width(hours), big.width(minutes)
+            wh = big.width(hours)
             box, end = ink_box(big, hours), ink_box(big, minutes)   # centre the ink, not the letter boxes
             ink_w = wh - box[0] + colon_w + end[2]
             _, top, _, bottom = ink_box(big, "0123456789")

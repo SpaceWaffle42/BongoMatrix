@@ -112,6 +112,10 @@ Things to know:
 
 * **Wi-Fi comes first.** The Wi-Fi setup page (below) changes the Pi's own network, which a container can't do. Join the
   Pi to your Wi-Fi in Raspberry Pi Imager, or with `nmcli`, before you start it.
+* **Restart by hand.** Settings → Device → Restart (and "Save and restart the display" after a panel setting) only work on a
+  Pi that runs the display as a service, so in a container they say so. After changing a panel setting, run
+  `sudo docker compose restart matrix`. The "Keep these panel settings?" question still appears, but when it puts the old
+  settings back it can't restart the display for you: run that command again.
 * **Update by rebuilding:** `git pull && sudo docker compose up -d --build` (Settings → Software can't show the commit in a container). The Update button in Settings → Software needs the
   updater service of Way 1 and does nothing in a container.
 * `sudo docker compose logs -f matrix` shows what it says; `sudo docker compose down` stops it.
@@ -129,9 +133,10 @@ python3 -m venv venv
 ./venv/bin/python -m bongo list
 ./venv/bin/python -m bongo preview clock --style lava_metro --out metro.gif
 ./venv/bin/python -m bongo preview clock --style lava_classic --set 'palettes=["fire_burst"]'
+./venv/bin/python -m bongo preview clock --style lava_metro --size 128x32 --out wide.gif
 ```
 
-`list` shows every screen and its looks (styles). Each `preview` writes a GIF (the first one `metro.gif`, the second one prints its path); open it in any image viewer or browser. The panel driver
+`list` shows every screen and its looks (styles). `--size` picks the panel to preview: `64x32` (the default), `128x32` or `64x64`. Each `preview` writes a GIF (the first one `metro.gif`, the second one prints its path); open it in any image viewer or browser. The panel driver
 is not needed. The dashboard itself needs the panel, so run it on the Pi (Way 1 or 2).
 
 ## First steps in the dashboard
@@ -278,7 +283,8 @@ installs by itself, but the Software card says one is ready, and so does its car
 **Update…** button that opens this card to confirm it. `./venv/bin/python -m bongo update` checks from the command line.
 
 An update replaces the code, not the files in `/etc/systemd/system`: when a file in `deploy/` changes (the updater's
-`TimeoutStartSec`, say), copy it again with the commands of Way 1, step 8, then `sudo systemctl daemon-reload`. A Matrix with
+`TimeoutStartSec`, or the display's own `bongo-matrix.service`, say), copy it again with the commands of Way 1, step 6 (the
+display) or step 8 (the updater), then `sudo systemctl daemon-reload`. A unit that is not copied again keeps working as it was, without the change. A Matrix with
 its dashboard switched off (`web.enabled: false`) is never updated: the updater judges a new version by asking the dashboard
 how the restarted display is, so the update is refused, with that reason in its status, and the Matrix stays as it is.
 

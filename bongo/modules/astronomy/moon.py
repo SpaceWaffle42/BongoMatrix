@@ -1,6 +1,7 @@
 """Moon style: lit disc with the right terminator, maria, earthshine, twinkling stars."""
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -17,7 +18,18 @@ SS = 4  # supersampling
 
 
 def moon_image(size: int, fraction: float, waxing: bool, north: bool = True) -> Image.Image:
-    """RGBA moon of ``size`` px: drawn at 4x and box-downsampled."""
+    """RGBA moon of ``size`` px: drawn at 4x and box-downsampled. The lit fraction is rounded to a thousandth
+    (far too fine to see) so one picture serves every frame until the phase has really moved on; each caller
+    gets its own copy."""
+    return _moon(size, round(fraction * 1000), bool(waxing), bool(north)).copy()
+
+
+@functools.lru_cache(maxsize=8)
+def _moon(size: int, thousandths: int, waxing: bool, north: bool) -> Image.Image:
+    return _draw(size, thousandths / 1000, waxing, north)
+
+
+def _draw(size: int, fraction: float, waxing: bool, north: bool) -> Image.Image:
     n = size * SS
     c = (np.arange(n) + 0.5) / n * 2 - 1
     x, y = np.meshgrid(c, c)

@@ -41,7 +41,6 @@ class Clock(Base, Style):
         return items
 
     def render(self, now):
-        s = self.settings
         picked = self.pick(now)
         if picked is None:
             return self.idle_frame(now)

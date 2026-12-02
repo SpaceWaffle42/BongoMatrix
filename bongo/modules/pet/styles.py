@@ -532,7 +532,7 @@ class _Scene(Style):
         t = clock % (life + 12000)
         if t < life:
             from .scenes import Shot
-            below = playdate.sign_spot(room.size, None)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
+            below = playdate.sign_spot(room.size)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
             overlay(draw, ("banner", words), t, Shot("meow_sit", 0, (0, 0), None, "day", (), 1.0), life, (x0, below, w, h))
         self.last_view = view[:2]
         return room.convert("RGB").crop((x0, 0, x0 + w, h))

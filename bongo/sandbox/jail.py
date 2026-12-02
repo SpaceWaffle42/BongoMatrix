@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]       # the Matrix's folder (the bongo package, resources, venv)
@@ -193,6 +194,8 @@ def _views(spec: dict) -> list[tuple[str, str, bool]]:
     prefix = Path(sys.prefix)
     if prefix != Path(sys.base_prefix) or str(prefix).startswith(("/home", "/root")):
         out.append((str(prefix), str(prefix), False))   # the venv (Pillow and the rest)
+    if os.path.isdir(KEPT_OF_SYS):             # /sys is emptied (``_hidden``): only the CPU's own facts (count, caches) are put back
+        out.append((KEPT_OF_SYS, KEPT_OF_SYS, False))
     out.append((spec["dir"], spec["dir"], False))
     out.append((spec["data"], spec["data"], True))
     if spec.get("gate"):                       # the gate's socket alone (reaching it; it checks who's asking)
@@ -204,6 +207,7 @@ def _hidden(spec: dict) -> list[str]:
     """Folders emptied in a child's view (anything kept is put back by ``_views``)."""
     paths = ["/home", "/root", "/etc/bongo", "/var/lib/bongo", spec["root"], str(MATRIX_DATA), str(Path(spec["data"]).parent),
              "/boot", "/mnt", "/media",                  # the boot partition (world-readable: setup files can be on it), mounted cards
+             "/sys",                                        # sensors the kernel publishes (1-Wire, i2c, hwmon, CPU temperature)
              "/run", "/var/run", "/var/lib/dbus",           # the host's sockets (D-Bus, journald...): none reachable
              "/tmp", "/var/tmp", "/dev/shm", "/run/lock"]  # shared places to write: each child gets empty ones
     out = []
@@ -219,6 +223,7 @@ def _loopback_up():
         fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sH14x", b"lo", IFF_UP | IFF_LOOPBACK | IFF_RUNNING))
 
 
+KEPT_OF_SYS = "/sys/devices/system"             # (cpu, node...: what libraries read to size themselves; no sensors)
 SCRATCH = ("/tmp", "/var/tmp", "/dev/shm")       # a child's own small places to write (empty, and gone with it)
 
 
@@ -327,7 +332,11 @@ def relay(gate_path: str, module_id: str) -> int:
         except OSError:
             client.close()
             return
-        threading.Thread(target=pipe, args=(out, client), daemon=True).start()
+        try:
+            threading.Thread(target=pipe, args=(out, client), daemon=True).start()
+        except RuntimeError:                    # no room for another thread (the process limit): this one is turned away
+            client.close(), out.close()
+            return
         pipe(client, out)
         client.close(), out.close()
 
@@ -337,7 +346,11 @@ def relay(gate_path: str, module_id: str) -> int:
                 client, _ = server.accept()
             except OSError:
                 return
-            threading.Thread(target=handle, args=(client,), daemon=True).start()
+            try:
+                threading.Thread(target=handle, args=(client,), daemon=True).start()
+            except RuntimeError:                # no room for another thread: turn this one away and keep accepting
+                client.close()
+                time.sleep(0.1)
 
     threading.Thread(target=accept, daemon=True, name="gate-relay").start()
     url = f"http://127.0.0.1:{port}"

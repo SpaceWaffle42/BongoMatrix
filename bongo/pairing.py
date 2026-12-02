@@ -43,6 +43,18 @@ LOCK_AFTER, LOCK_SECONDS = 5, 60     # wrong PINs from one address, and how long
 GUESSES = 20                         # wrong PINs at one PIN, from all addresses together, before a new one is drawn
 
 
+_LONG_AGO = "1970-01-01T00:00:00+00:00"
+
+
+def _stamp(value) -> str:
+    """A stored time as ISO text with a time zone. Anything else is long ago (it is simply noted again)."""
+    try:
+        when = dt.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return _LONG_AGO
+    return value if when.tzinfo else when.replace(tzinfo=dt.timezone.utc).isoformat(timespec="seconds")
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -66,10 +78,16 @@ class Pairing:
 
     # -- stored devices ------------------------------------------------------------------
     def devices(self) -> list[dict]:
+        """The paired devices. A file that isn't a list of devices (hand-edited, or from some other build) is read as
+        none paired, so pairing again is always possible; a time that can't be read counts as long ago."""
         try:
-            return json.loads(self.path.read_text())
+            raw = json.loads(self.path.read_text())
         except (OSError, ValueError):
             return []
+        if not isinstance(raw, list):
+            return []
+        return [{**d, "paired": _stamp(d.get("paired")), "seen": _stamp(d.get("seen"))} for d in raw
+                if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("hash"), str)]
 
     def _save(self, devices: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +177,8 @@ class Pairing:
         digest = _hash(token)
         with self._lock:
             devices = self.devices()
-            device = next((d for d in devices if secrets.compare_digest(d["hash"], digest)), None)
+            device = next((d for d in devices if secrets.compare_digest(d["hash"].encode("utf-8", "replace"), digest.encode())), None)
+            # (bytes: compare_digest raises on a text hash with non-ASCII characters, which a hand-edited file can hold)
             if device:
                 now = dt.datetime.now(dt.timezone.utc)
                 if now - dt.datetime.fromisoformat(device["seen"]) > dt.timedelta(minutes=5) and self.clock() >= self._stamp_after:
