@@ -17,8 +17,10 @@ from PIL import Image
 from bongo.fonts import Fonts
 from bongo.pets import Pet
 
-API = 2   # what a module can count on from this Matrix. 2: ``Background``, ``Module.background``, ``home_connect``
-#           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network")
+API = 3   # what a module can count on from this Matrix. 2: ``Background``, ``Module.background``, ``home_connect``
+#           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network").
+#           3: the "hardware" ability (bongo/abilities.py: readings, buttons, raw "gpio_in" and "i2c"), experimental,
+#           and off on a Matrix until its owner switches Settings > Device > Hardware on
 
 
 @dataclass

@@ -1018,10 +1018,14 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def builtin_ids():
         return [k for k, m in list(modules.items()) if not addons.is_imported(m)]
 
+    def hardware_on():
+        return cfg.hardware_enabled(load())   # Settings > Device > Hardware (off: modules asking for it still install)
+
     def addon_list():
         from bongo.sandbox import gate as gates, jail
         blocked = gates._gate.blocked if gates._gate else {}
-        return {"modules": [addons.public(k, info, blocked.get(k)) for k, info in sorted(addons.installed().items())],
+        on = hardware_on()
+        return {"modules": [addons.public(k, info, blocked.get(k), on) for k, info in sorted(addons.installed().items())],
                 "enforced": jail.can_shut_in()}
 
     @app.get("/api/addons")
@@ -1134,7 +1138,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         job = addons.JOBS.get(token)
         if job is None:
             abort(404, "that import has expired; start it again")
-        return jsonify(job.public())
+        return jsonify(job.public(hardware_on=hardware_on()))
 
     @app.delete("/api/addons/check/<token>")
     def addons_cancel(token):
@@ -1163,9 +1167,14 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         asked = sorted(w["key"] for w in job.public().get("abilities", []))
         if asked and sorted(map(str, data.get("abilities") or [])) != asked:
             return jsonify(error="This module asks for more than this page showed. Reload the page and look at it again."), 422
+        from bongo import abilities
+        raw = abilities.raw_asked(job.manifest.get("abilities"))
+        if raw and data.get("raw_access") is not True:   # the second tick (hardware-scoping.md, section 6)
+            return jsonify(error=abilities.raw_refusal(job.manifest.get("abilities"))), 422
         updating = job.manifest["id"] in modules
+        who = (pairing.check(request.cookies.get(COOKIE)) or {}).get("name")
         try:
-            info = addons.install(job.token, modules)
+            info = addons.install(job.token, modules, raw_access=bool(raw) and data.get("raw_access") is True, by=who)
         except addons.ImportProblem as error:
             return jsonify(error=str(error)), 409
         finally:
@@ -1173,8 +1182,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         preview_style.cache_clear()
         if updating:   # a new version: the panel reloads its screens, so a setting the new one no longer has is
             live.apply_config()   # tidied away (config.tidy) now, rather than that screen being skipped until a restart
-        logging.getLogger("bongo.addons").info("module %s installed by %s", job.manifest["id"],
-                                               (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"))
+        logging.getLogger("bongo.addons").info("module %s installed by %s%s", job.manifest["id"], who,
+                                               f" (direct access to {', '.join(raw)} agreed to)" if raw else "")
         return jsonify({**addon_list(), "installed": job.manifest["id"], "name": info["name"]})
 
     @app.patch("/api/addons/<module_id>")
@@ -1198,9 +1207,12 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             abort(404, "that module has no settings of its own")
         asked = info["abilities"]
         home = gates._gate.home_said(module_id) if gates._gate and asked.get("home_address") else None
+        config = load()
         return {"id": module_id, "name": info.get("name"), "description": info.get("description") or "",
-                "on": module_id not in cfg.modules_off(load()), "background": bool(asked.get("background")),
-                **abilities.STORE.public(module_id, asked),   # (a secret is only ever "set" or not)
+                "on": module_id not in cfg.modules_off(config), "background": bool(asked.get("background")),
+                **abilities.STORE.public(module_id, asked, config.get("panel")),   # (a secret is only ever "set" or not)
+                # "Hardware is off on this Matrix" while it is (its pins and addresses can still be given)
+                **({"hardware": abilities.review(asked, cfg.hardware_enabled(config))} if abilities.asks_hardware(asked) else {}),
                 "status": abilities.STORE.status(module_id) if asked.get("background") else None,
                 # the address it last connected to, or why the gate didn't let it through
                 "home": home, "only_listed": info.get("only_listed", True)}
@@ -1218,7 +1230,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if info is None or not abilities.has_card(info.get("abilities")):
                 abort(404, "that module has no settings of its own")
             try:
-                abilities.STORE.change(module_id, info["abilities"], sent)
+                abilities.STORE.change(module_id, info["abilities"], sent, load().get("panel"))
             except abilities.Problem as error:
                 return jsonify(error=str(error)), 422
             addons.apply_home(module_id, info)   # the gate goes by the address as it is now (none: nothing allowed)

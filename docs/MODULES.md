@@ -741,7 +741,8 @@ nothing of `Background`. An author chooses:
 
   ```python
   import bongo.module
-  if getattr(bongo.module, "API", 1) < 2:
+  NEEDS = 2   # 3 if it asks for "hardware"
+  if getattr(bongo.module, "API", 1) < NEEDS:
       raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
   ```
 
@@ -749,9 +750,14 @@ nothing of `Background`. An author chooses:
   `try: ... except ImportError:`, and pass `background=` and `secrets=` to `Module` only when
   `"background" in Module.__dataclass_fields__` (the same test as for `actions`).
 
-From this version on the Matrix checks for itself: `"api": 3` on a Matrix whose API is 2 fails the import
-with "it needs a newer Matrix than this one ...", and so does an ability or control name it doesn't know.
-State `"api": 2` when you use anything in this section.
+From module API 2 on, the Matrix checks for itself: a manifest whose `"api"` is above the Matrix's own API
+fails the import with "it needs a newer Matrix than this one ...", and so does an ability or control name it
+doesn't know. State `"api": 2` when you use anything in this section.
+
+Module API 3 adds the `"hardware"` ability (experimental, untested on real hardware, and off on a Matrix until
+its owner switches Settings > Device > Hardware on). A module that asks for it states `"api": 3`, so a Matrix
+whose API is 2 refuses it at the import with that reason. A module made for API 2 needs no change: it imports
+and updates on an API 3 Matrix as before.
 
 ### A whole one, small
 
