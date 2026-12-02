@@ -48,6 +48,10 @@ DEFAULTS = {
     # Settings > Device: "Back after a power cut" on the panel for 10 s when the Matrix starts again after being
     # switched off without shutting down. Off: a Matrix switched off at the wall nightly would say it every morning
     "power_notice": False,
+    # Settings > Device > Hardware (design: hardware-scoping.md section 7): experimental, untested on real hardware, for
+    # imported modules only. Off: no helper, no hardware module imported, nothing scanned (see hardware_enabled).
+    # Only ``enabled`` for now; the rest of the Hardware box lives with the helper, never here.
+    "hardware": {"enabled": False},
 }
 
 
@@ -93,7 +97,7 @@ def load(path: Path = DEFAULT_PATH) -> dict:
     def part(key):   # a section that isn't an object (null, a list) counts as missing
         return {**defaults[key], **data[key]} if isinstance(data.get(key), dict) else defaults[key]
     config = {**defaults, **data, "panel": part("panel"), "safe_area": part("safe_area"), "web": part("web"),
-              "daylight": part("daylight")}
+              "daylight": part("daylight"), "hardware": part("hardware")}
     if not isinstance(config["playlist"], list):
         config["playlist"] = []
     return config
@@ -145,6 +149,13 @@ def playlist(config: dict, modules: dict[str, Module]) -> list[Entry]:
                        if m not in off and module.styles]                         # (one with no screens has nothing to play)
 
 
+def hardware_enabled(config: dict) -> bool:
+    """Is Settings > Device > Hardware on? Only a real ``true`` counts: anything else (missing, "yes", 1, a damaged
+    section) is off, so a hand edit can never switch the experimental hardware support on by accident."""
+    section = config.get("hardware")
+    return isinstance(section, dict) and section.get("enabled") is True
+
+
 def safe_area(config: dict) -> SafeArea:
     return SafeArea.from_config(config)
 
@@ -166,7 +177,7 @@ def context_factory(config: dict):
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
-        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice"}
+        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice", "hardware"}
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
@@ -392,6 +403,25 @@ def scrub_secrets(path: Path, modules: dict[str, Module]) -> None:
                 log.warning("couldn't take a secret out of %s: %s", file.name, error)
 
 
+def _tidy_hardware(config: dict) -> list[str]:
+    """The Hardware section is only ever ``{"enabled": true|false}``; anything else is put back to off (it is
+    experimental: when in doubt, off)."""
+    section = config.get("hardware")
+    if section is None and "hardware" not in config:
+        return []
+    if not isinstance(section, dict):
+        config["hardware"] = {"enabled": False}
+        return ["hardware: not a section; now off"]
+    notes = []
+    if section.get("enabled") is not True and section.get("enabled") is not False:
+        section["enabled"] = False
+        notes.append("hardware: enabled must be true or false; now off")
+    for key in [k for k in section if k != "enabled"]:
+        del section[key]
+        notes.append(f"hardware: dropped unknown setting {key!r}")
+    return notes
+
+
 def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> list[str]:
     """Quietly update a config saved by an older Bongo: drop settings a module no longer has and
     choices it no longer offers (a renamed palette, say), so they fall back to the defaults instead
@@ -417,6 +447,7 @@ def tidy(config: dict, modules: dict[str, Module], path: Path | None = None) -> 
     if isinstance(off, list) and not all(_installed(modules, m) for m in off):   # a module that's no longer installed
         config["modules_off"] = [m for m in off if _installed(modules, m)]
         notes.append(f"modules_off: forgot {sorted({m for m in off if isinstance(m, str) and m not in modules})} (not installed)")
+    notes += _guarded("hardware", _tidy_hardware, config)
     notes += _guarded("location", _adopt_location, config, modules)
     for key in ("playlist", "overlays"):  # entries of a module that moved into another one (or of a style it dropped)
         for i, entry in enumerate(_listed(config, key)):
@@ -514,6 +545,9 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
         problems.append("auto_update: true or false")
     if not isinstance(config.get("power_notice", False), bool):
         problems.append("power_notice: true or false")
+    hardware = config.get("hardware", {"enabled": False})
+    if not isinstance(hardware, dict) or set(hardware) - {"enabled"} or not isinstance(hardware.get("enabled", False), bool):
+        problems.append('hardware: {"enabled": true or false}')
     problems += location_problems(config.get("location"))
     problems += daylight.problems(config.get("daylight"))
     name = config.get("name")
