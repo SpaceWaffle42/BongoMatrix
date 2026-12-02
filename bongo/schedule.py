@@ -69,9 +69,13 @@ def gif_pass(name: str, speed: float) -> float | None:
 def _video_frames(path: str, mtime: float) -> int:
     """How many frames the Media module gets from this video (20 fps, up to 300), decoded tiny."""
     from bongo.modules.media import MAX_FRAMES, VIDEO_FPS
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-an", "-vf", f"fps={VIDEO_FPS},scale=2:2",
-                          "-frames:v", str(MAX_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                         capture_output=True, timeout=120, check=True).stdout
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-an", "-vf", f"fps={VIDEO_FPS},scale=2:2",
+                              "-frames:v", str(MAX_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, timeout=120, check=True).stdout
+    except (subprocess.SubprocessError, OSError):
+        return 0   # a video that won't decode counts as no length, and that is remembered: lru_cache doesn't keep a failure, so
+        #            it would run ffmpeg (up to its 120 s) again every pass of the night, on the player's own thread
     return len(raw) // 12
 
 
