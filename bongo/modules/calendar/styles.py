@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import calendar as cal
+import dataclasses
 import datetime as dt
 import functools
 import math
+import threading
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -29,6 +31,32 @@ BLOCK = 0.25   # a plain square for a day or week not in play
 
 def scale(colour, k):
     return tuple(int(c * k) for c in colour)
+
+
+LAYOUT_ROWS = 32   # the height Week, Date line and Percent are laid out for
+_LENT = threading.RLock()   # one tall draw at a time while a style's context is lent (two threads on one style)
+
+
+def centred_when_tall(render):
+    """Week, Date line and Percent are laid out on 32 rows. On a taller panel (64x64, or a safe area of one)
+    they are drawn on 32 rows as ever and set in the middle, ``(height - 32) // 2`` rows down, instead of
+    sitting in the top half. 32 rows or fewer: drawn exactly as before."""
+    @functools.wraps(render)
+    def wrapper(self, now):
+        h = self.ctx.height
+        if h <= LAYOUT_ROWS:
+            return render(self, now)
+        with _LENT:
+            outer = self.ctx
+            self.ctx = dataclasses.replace(outer, height=LAYOUT_ROWS)
+            try:
+                page = render(self, now)
+            finally:
+                self.ctx = outer
+        img = outer.canvas(self.bg)
+        img.paste(page, (0, (h - LAYOUT_ROWS) // 2))
+        return img
+    return wrapper
 
 
 class _Base(Scrolls, Style):
@@ -350,6 +378,7 @@ class DateLine(_Base):
     fps = 12
     defaults = {"times_to_scroll": 1}
 
+    @centred_when_tall
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
         img = self.ctx.canvas(self.bg)
@@ -393,6 +422,7 @@ class Week(_Base):
     fps = 10
     defaults = {"times_to_scroll": 1}
 
+    @centred_when_tall
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
         img = self.ctx.canvas(self.bg)
@@ -679,6 +709,7 @@ class Percent(Progress):
     fps = 4
     HOLD = 5          # seconds each one shows
 
+    @centred_when_tall
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
         img = self.ctx.canvas(self.bg)
