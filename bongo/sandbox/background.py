@@ -123,9 +123,14 @@ class Runner(threading.Thread):
         hardware = sys.modules.get("bongo.hardware.service")   # (only ever loaded while Hardware is on)
         if kinds:
             msg["readings"] = hardware.readings_for(self.module_id, kinds) if hardware is not None else {}
-        if self.presses:
-            msg["presses"] = [self.presses.popleft() for _ in range(len(self.presses))]
-        header = child.call(msg, TICK_WAIT, most_body=0)   # (an answer to a tick is a few words, never a frame)
+        presses = [self.presses.popleft() for _ in range(len(self.presses))]
+        if presses:
+            msg["presses"] = presses
+        try:
+            header = child.call(msg, TICK_WAIT, most_body=0)   # (an answer to a tick is a few words, never a frame)
+        except remote.ChildError:             # (busy, or it failed: the presses wait for the next tick, in order)
+            self.presses.extendleft(reversed(presses))
+            raise
         self.ticks += 1
         if self.gone.is_set():
             return 0.0

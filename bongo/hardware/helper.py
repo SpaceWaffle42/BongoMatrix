@@ -131,7 +131,11 @@ class Helper:
             if not self.slots.acquire(blocking=False):
                 self.send(wire.failure(msg["id"], "busy"))
                 continue
-            threading.Thread(target=self._answer, args=(msg,), daemon=True).start()
+            try:
+                threading.Thread(target=self._answer, args=(msg,), daemon=True).start()
+            except RuntimeError:               # (no room for another thread: "busy", never the helper's end)
+                self.slots.release()
+                self.send(wire.failure(msg["id"], "busy"))
 
     def _answer(self, msg: dict) -> None:
         try:
@@ -268,7 +272,7 @@ class Helper:
         return {"id": msg["id"], **out}
 
     def op_gpio_value(self, msg: dict) -> dict:
-        if not self._granted(msg["owner"], pin=msg["pin"]) or msg["pin"] not in self.lines:
+        if not self._granted(msg["owner"], kind="gpio_in", pin=msg["pin"]) or msg["pin"] not in self.lines:   # (a button's pin: presses only)
             return wire.failure(msg["id"], "refused")
         try:
             return {"id": msg["id"], "ok": True, "value": self.lines[msg["pin"]].value()}

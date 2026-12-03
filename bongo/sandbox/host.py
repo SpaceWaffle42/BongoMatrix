@@ -161,6 +161,8 @@ def _hw_refusal(op: str = "") -> tuple[str, str] | None:
         return "screen", "only from a background task"
     if _hw["open"] == "stop" and _hw["stop_left"] <= 0:
         return "stop", "one I2C call from stop, at most"
+    if _hw["open"] == "stop":
+        _hw["stop_left"] -= 1                 # (counted here: a call refused below, Hardware off, counts too)
     if SPEC.get("hardware_off"):
         return "off", "hardware is off"
     if not SPEC.get("hardware"):
@@ -223,8 +225,6 @@ def hardware_call(op: str, name: str, write: bytes = b"", read: int = 0) -> dict
         msg = {"op": "i2c", "dev": name, "write": write.hex(), "read": read, "timeout": I2C_CALL}
     else:
         msg = {"op": op, "pin": name}
-    if _hw["open"] == "stop":
-        _hw["stop_left"] -= 1
     unavailable = HardwareError("unavailable", hw_wire.REASONS["unavailable"])
     reply = None
     for attempt in (0, 1):

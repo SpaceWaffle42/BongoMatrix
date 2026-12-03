@@ -63,6 +63,7 @@ IDLE = 600.0                         # s a module's connection may say nothing b
 MOST_CONNECTIONS = 4                 # per module, and per peer user before it has said who it is
 MOST_ALL = 32                        # connections for all modules together
 MIN_CALL = 0.05                      # s: a call's timeout is never shorter (a tiny one would look like a wedged bus)
+MOST_LINES = 20                      # of the helper's own output logged every 10 s
 
 
 def device_problem(devices: dict) -> str | None:
@@ -87,7 +88,7 @@ class Supervisor:
     the fake bus and chip, if in use."""
 
     def __init__(self, config, fake: dict | None = None, enforced: bool | None = None, on_push=None, on_configured=None,
-                 configure: bool = True):
+                 configure: bool = True, problem: str | None = None):
         from bongo.sandbox import jail
         self.jail = jail
         self.config = config
@@ -116,6 +117,7 @@ class Supervisor:
         self.read_now = threading.Event()
         self.thread = None
         self.configures = configure            # (the selftest's own helper is given nothing)
+        self.problem = problem                 # why the helper must not start at all (the fake bus file can't be used)
 
     # -- the helper's life ---------------------------------------------------------------------------------------
     def start(self) -> "Supervisor":
@@ -129,6 +131,8 @@ class Supervisor:
         self.state, self.reason = "unavailable", why
 
     def _devices(self) -> tuple[dict, str | None]:
+        if self.problem:
+            return {}, self.problem
         if self.fake is not None:
             return {}, None
         if not self.enforced:
@@ -145,7 +149,8 @@ class Supervisor:
                 self._launch()
                 self._serve()
             except Exception as error:  # noqa: BLE001 - never fatal: the panel plays on
-                self._unavailable(str(error)[:200] or type(error).__name__)
+                if not self.stopped.is_set():                 # (switched off meanwhile: it stays "stopped", unsaid)
+                    self._unavailable(str(error)[:200] or type(error).__name__)
             finally:
                 self._end()
             if self.stopped.is_set():
@@ -161,6 +166,8 @@ class Supervisor:
         devices, why = self._devices()
         if why:
             raise RuntimeError(why)
+        if self.stopped.is_set():                                 # (switched off already: a newer one may be running)
+            raise RuntimeError("stopped")
         if self.configures:                                       # (the selftest's own leaves the display's alone)
             self.jail.kill_user(self.jail.HELPER_UID)             # anything left of an earlier run
         stage = self.jail.run_dir() / "stage-hardware-helper"
@@ -172,6 +179,8 @@ class Supervisor:
             self.state = "starting"
         self.proc = self.jail.spawn(spec)
         self.starts += 1
+        if self.stopped.is_set():                               # (switched off while it was being started: ended
+            raise RuntimeError("stopped")                       # here, never left running beside a newer one)
         threading.Thread(target=self._log, args=(self.proc,), daemon=True, name="hardware-helper-log").start()
         reader = wire.Reader(self.proc.stdout.fileno(), wire.MOST_HELPER)
         try:
@@ -191,8 +200,23 @@ class Supervisor:
             threading.Thread(target=self._keep_reading, args=(self.proc,), daemon=True, name="hardware-readings").start()
 
     def _log(self, proc) -> None:
-        for line in iter(proc.stderr.readline, b""):
-            log.info("[hardware helper] %s", line.decode("utf-8", "replace").rstrip()[:300])
+        """What the helper prints, a line at a time: a line is read 4 KB at most (the rest of a longer one comes as
+        more lines), and at most ``MOST_LINES`` lines are logged every 10 s (as a module's: ``remote.Child._log``)."""
+        window, count = time.monotonic(), 0
+        while True:
+            try:
+                line = proc.stderr.readline(4096)
+            except (OSError, ValueError):
+                return
+            if not line:
+                return
+            if time.monotonic() - window > 10:
+                window, count = time.monotonic(), 0
+            count += 1
+            if count <= MOST_LINES:
+                log.info("[hardware helper] %s", line.decode("utf-8", "replace").rstrip()[:300])
+            elif count == MOST_LINES + 1:
+                log.info("[hardware helper] (more output skipped)")
 
     def _serve(self) -> None:
         """Read the helper's replies and pushes until it ends."""
@@ -224,18 +248,27 @@ class Supervisor:
         for slot in list(self.waiting.values()):
             slot[0].set()
         self.waiting.clear()
+        now = time.monotonic()
+        for sensor_id, had in list(self.readings.items()):   # (nothing is read while it is down: never "ok" meanwhile)
+            if had.get("ok") is not False:
+                self.readings[sensor_id] = {**had, "ok": False, "tried_at": now, "reason": "unavailable"}
         if proc is not None:
             try:
                 proc.kill()
                 proc.wait(timeout=3)
             except Exception:  # noqa: BLE001
                 pass
-            if self.configures:
+            # (once stopped, ``stop`` has done this itself: a stopped supervisor's thread that ends late must not
+            # end the helper of the one that took its place, which runs as the same user)
+            if self.configures and not self.stopped.is_set():
                 self.jail.kill_user(self.jail.HELPER_UID)
 
     def stop(self) -> None:
         self.stopped.set()
+        launched = self.proc is not None or self.thread is not None
         self._end()
+        if self.configures and launched:
+            self.jail.kill_user(self.jail.HELPER_UID)
         self.state, self.reason = "stopped", ""
 
     # -- asking the helper ---------------------------------------------------------------------------------------
@@ -508,6 +541,10 @@ class Broker:
     def stop(self) -> None:
         server, self.server = self.server, None
         if server is not None:
+            try:                                  # (wakes the accept thread: close alone leaves it blocked, and the
+                server.shutdown(socket.SHUT_RDWR)  # listening socket alive, for every time Hardware is switched off)
+            except OSError:
+                pass
             try:
                 server.close()
             except OSError:

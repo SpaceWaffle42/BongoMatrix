@@ -38,6 +38,17 @@ def load(path: str | None) -> dict | None:
     return spec if isinstance(spec, dict) else None
 
 
+def usable(spec: dict) -> bool:
+    """Whether the fake bus and chip can be made from ``spec`` (a register, a reply or a GPIO value that isn't one:
+    False; the display then refuses to start the helper rather than use the real bus)."""
+    try:
+        FakeBus(spec)
+        FakeChip(spec)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return False
+    return True
+
+
 def _address(text) -> int | None:
     try:
         return rules.parse_address(text)

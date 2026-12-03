@@ -209,6 +209,21 @@ def follow_hardware(config: dict, load, live=None) -> None:
             logging.warning("hardware couldn't be started", exc_info=True)
 
 
+def stop_at_exit() -> None:
+    """The display is stopping: the background tasks' ``stop`` first (its one I2C call still has Hardware), then
+    Hardware, if it was ever on (one hook, however often it was switched on), then (its own hook) every module's process."""
+    from bongo.sandbox import background
+    try:
+        background.stop_all()
+    finally:
+        service = sys.modules.get("bongo.hardware.service")
+        if service is not None:
+            try:
+                service.stop(False)
+            except Exception:  # noqa: BLE001 - stopping: nothing left to tell
+                logging.warning("hardware couldn't be stopped", exc_info=True)
+
+
 def sleeping_now(config_path) -> bool:
     """Whether the saved config says it is the Matrix's sleep hours right now (False: no sleep hours, or a config that can't say)."""
     try:
@@ -498,7 +513,7 @@ def main(argv=None) -> int:
     background.attach(live, modules, lambda: cfg.load(Path(args.config)))   # the controls an imported module may use
     background.sync(config)   # ...and the background tasks of the ones switched on (each in its own child process)
     import atexit
-    atexit.register(background.stop_all)
+    atexit.register(stop_at_exit)   # (registered after remote.stop_all, so it runs before it)
     threading.Thread(target=live.watch, args=(threading.Event(),), daemon=True, name="watchdog").start()
     def play_config(config, first):
         follow_hardware(config, lambda: cfg.load(Path(args.config)), live)   # (after the panel is up; off: nothing loads)

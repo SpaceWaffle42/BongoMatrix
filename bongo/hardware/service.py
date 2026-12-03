@@ -7,7 +7,6 @@ authors' own tests. Off, this module is never imported.
 """
 from __future__ import annotations
 
-import atexit
 import logging
 import os
 import threading
@@ -27,9 +26,20 @@ SHARING = {"share": "waiting its turn: it used its tenth of the bus",
            "budget": "waiting its turn: the bus is shared with the sensors and other modules"}
 
 
+FAKE_UNREADABLE = "the fake bus file couldn't be read"
+
+
 def fake_spec() -> dict | None:
+    """The fake bus and chip ``BONGO_HARDWARE_FAKE`` names, or None when it names nothing. A file that names one but
+    can't be read or used raises ``ValueError(FAKE_UNREADABLE)``: the helper isn't started (never the real bus instead)."""
     from bongo.hardware import fake
-    return fake.load(os.environ.get("BONGO_HARDWARE_FAKE"))
+    path = os.environ.get("BONGO_HARDWARE_FAKE")
+    if not path:
+        return None
+    spec = fake.load(path)
+    if spec is None or not fake.usable(spec):
+        raise ValueError(FAKE_UNREADABLE)
+    return spec
 
 
 def follow(config: dict, load, live=None) -> None:
@@ -53,7 +63,17 @@ def start(load, fake: dict | None = None, enforced: bool | None = None):
     with _lock:
         if _running is not None:
             return _running
-        supervisor = Supervisor(load, fake=fake if fake is not None else fake_spec(), enforced=enforced)
+        problem = None
+        if fake is None:
+            try:
+                fake = fake_spec()
+            except ValueError as error:
+                problem = str(error)
+                log.warning("hardware: %s (BONGO_HARDWARE_FAKE): the helper isn't started", problem)
+            else:
+                if fake is not None:
+                    log.info("hardware: the fake bus and GPIO chip are in use (BONGO_HARDWARE_FAKE), not real hardware")
+        supervisor = Supervisor(load, fake=fake, enforced=enforced, problem=problem)
         broker = Broker(supervisor, jail.run_dir() / "hardware.sock")
         broker.on_press = pressed
         try:
@@ -63,7 +83,7 @@ def start(load, fake: dict | None = None, enforced: bool | None = None):
         supervisor.start()
         _running = (supervisor, broker)
         log.info("hardware: on (experimental, untested on real hardware)")
-        atexit.register(stop, False)
+        # (no atexit hook here: the display registers one, run after the background tasks' stop: __main__)
     renew_children()
     return _running
 
@@ -194,7 +214,7 @@ def readings_for(module_id: str, kinds) -> dict:
         r = supervisor.readings.get(route.get(kind)) if route.get(kind) else None
         if not r or kind not in rules.UNITS:
             continue
-        if r["ok"] and kind in r["values"]:
+        if r["ok"] and kind in r["values"] and supervisor.state == "running":   # (the helper down: nothing is read)
             out[kind] = {"value": r["values"][kind], "unit": rules.UNITS[kind], "at": wall - (now - r["good_at"]), "ok": True}
         else:
             out[kind] = {"value": None, "unit": rules.UNITS[kind], "at": wall - (now - r["tried_at"]), "ok": False}

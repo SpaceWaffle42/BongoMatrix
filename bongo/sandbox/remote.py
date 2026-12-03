@@ -366,12 +366,13 @@ def renew(module_id: str) -> None:
     (the hardware broker's socket, switched on or off: bongo/hardware/service.py). Not a crash: its background task's
     ``stop`` is called first, and its screens start again in the new process."""
     c = CHILDREN.get(module_id)
-    if c is None or not c.alive():
+    if c is None:
         return
     from bongo.sandbox import background
-    background.goodbye(module_id)
-    with c.lock:
-        c.stop()
+    background.goodbye(module_id)             # (nothing if it isn't running: it never starts a process)
+    with c.lock:                              # (under its lock: one being started just now, with what was given before
+        if c.alive():                         # the switch, is waited for and ended too, never left as it was)
+            c.stop()
 
 
 def stop_all():
