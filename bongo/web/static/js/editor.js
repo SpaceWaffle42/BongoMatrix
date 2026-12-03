@@ -399,6 +399,9 @@ export function render(view, match) {
           h('button', { type: 'button', class: 'link reset', 'aria-label': `Reset ${humanize(f.name)} to default`,
             onclick: () => { delete e.settings[f.name]; changed(); paint(); } }, 'Reset')),
         control(f, id, cur(), set, {
+          // Preview on a custom palette row: show that palette alone in the draft preview (nothing is saved)
+          previewing: () => forced,
+          previewPalette: (i) => { forced = forced === i ? null : i; forcedNote(); preview.refresh(); },
           // a place search also fills in the coordinates, then the form is redrawn to show them
           picked: (place) => {
             e.settings[f.latitude] = place.latitude; e.settings[f.longitude] = place.longitude;
@@ -444,9 +447,24 @@ export function render(view, match) {
   const safeBtn = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(showSafe) }, 'Safe area');
   const playBtn = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(!reducedMotion()) }, 'Animate');
   let t0 = Date.now() / 1000, frames = 0;
+  // The custom palette (its row number) being previewed on its own, or null for the normal rotation. Only the
+  // preview request changes: the settings, and the panel preview, stay as they are.
+  let forced = null;
+  const forcedBox = h('p', { class: 'note small flush', role: 'status', hidden: true });
+  const shownEntry = () => {
+    const p = forced == null ? null : e.settings?.custom_palettes?.[forced];
+    if (!p) { forced = null; return { ...e, style: styleOf(e) }; }
+    return { ...e, style: styleOf(e), settings: { ...e.settings, palettes: [], custom_palettes: [{ ...p, enabled: true }] } };
+  };
+  function forcedNote() {
+    const p = forced == null ? null : e.settings?.custom_palettes?.[forced];
+    forcedBox.hidden = !p;
+    forcedBox.replaceChildren(...(p ? [`Previewing only the palette "${p.name || forced + 1}". `,
+      h('button', { type: 'button', class: 'link small', onclick: () => { forced = null; forcedNote(); preview.refresh(); paintFields(); } }, 'Back to the normal mix')] : []));
+  }
   const preview = new FrameLoop(canvas, {
     interval: reducedMotion() ? Infinity : 120,
-    path: () => previewPath({ ...e, style: styleOf(e) }, t0 + (frames++) * 0.12),
+    path: () => previewPath(shownEntry(), t0 + (frames++) * 0.12),
     led: () => ({ safeArea: S.config?.safe_area, panel: S.state?.panel, showSafe }),
     onError: (x) => { err.hidden = !x || x.status === 401; err.textContent = x ? `Preview failed: ${x.message}` : ''; },
   });
@@ -462,7 +480,7 @@ export function render(view, match) {
   const aside = h('section', { class: 'editor-preview', 'aria-label': 'Preview' },
     h('div', { class: 'card stack' },
       h('div', { class: 'row between wrap' }, h('h2', { class: 'h2' }, 'Draft preview'), h('div', { class: 'row gap-s' }, playBtn, safeBtn)),
-      h('div', { class: 'led-frame' }, canvas), err,
+      h('div', { class: 'led-frame' }, canvas), forcedBox, err,
       h('p', { class: 'muted tiny flush mono' }, `Safe area T${sa.top || 0} R${sa.right || 0} B${sa.bottom || 0} L${sa.left || 0} · `,
         h('a', { href: href('/settings'), 'data-route': '/settings', class: 'tap' }, 'change'))),
     h('div', { class: 'note' }, icon('info'), h('span', null, 'Drawn by the Matrix itself, frame by frame, with your unsaved settings. ', untilApply)));
@@ -554,7 +572,7 @@ function control(f, id, v, set, hooks = {}) {
   if (T === 'bool') { const t = toggle(v, v ? 'On' : 'Off', (x) => set(x, true)); t.id = id; return t; }
   if (T === 'int' || T === 'number') return numberInput(f, id, v, set);
   if (T === 'media') return mediaPicker(id, v, set);
-  if (T === 'palettes') return paletteList(id, v, set);
+  if (T === 'palettes') return paletteList(id, v, set, hooks);
   if (T === 'items') return itemList(f, id, v, set);
   if (T === 'colour') {
     const hex = h('input', { class: 'input mono hex', value: v, maxlength: 7, 'aria-label': `${humanize(f.name)} hex value`, spellcheck: 'false' });
@@ -635,7 +653,7 @@ const PALETTE_PARTS = [['background', 'Background'], ['wax', 'Wax'], ['highlight
 /** Background | wax | highlight, drawn the same way for built-in and custom palettes. */
 const paint3 = (el, [bg, wax, hi]) => { el.style.background = `linear-gradient(90deg, ${bg} 0 34%, ${wax} 34% 72%, ${hi} 72%)`; };
 const swatch = (colours) => { const s = h('span', { class: 'palette-swatch small', 'aria-hidden': 'true' }); paint3(s, colours); return s; };
-function paletteList(id, v, set) {
+function paletteList(id, v, set, hooks = {}) {
   let list = clone(Array.isArray(v) ? v : []);
   const box = h('div', { class: 'stack-s', id });
   const save = () => set(clone(list), false);
@@ -654,10 +672,14 @@ function paletteList(id, v, set) {
         });
         const on = toggle(p.enabled !== false, 'In rotation', (x) => { p.enabled = x; save(); });
         const remove = h('button', { type: 'button', class: 'btn ghost danger-btn', 'aria-label': `Remove palette ${p.name || i + 1}` }, 'Remove');
-        remove.addEventListener('click', () => { list.splice(i, 1); save(); paint(); });
+        remove.addEventListener('click', () => { if (hooks.previewing?.() != null) hooks.previewPalette(hooks.previewing()); list.splice(i, 1); save(); paint(); });
+        const look = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(hooks.previewing?.() === i),
+          'aria-label': `Preview palette ${p.name || i + 1} on its own` }, hooks.previewing?.() === i ? 'Previewing' : 'Preview');
+        look.addEventListener('click', () => { hooks.previewPalette?.(i); paint(); box.querySelector(`#${id}-${i}-look`)?.focus(); });
+        look.id = `${id}-${i}-look`;
         return h('div', { class: 'palette-row' }, tile,
           h('div', { class: 'stack-s grow' }, name, h('div', { class: 'row gap-s wrap' }, ...colours)),
-          h('div', { class: 'stack-s end' }, on, remove));
+          h('div', { class: 'stack-s end' }, on, hooks.previewPalette ? look : null, remove));
       }),
       ...(list.length ? [] : [h('p', { class: 'muted small flush' }, 'No custom palettes yet. Each one is a name and three colours.')]),
       h('div', null, addBtn));

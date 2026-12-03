@@ -215,6 +215,41 @@ other and share their version.
 Modules made for the Matrix by its author, to import from Settings → Modules → Import:
 https://github.com/SpaceWaffle42/BongoMatrix-imports.
 
+## Adding hardware (experimental)
+
+A Matrix can offer sensors and buttons wired to its Pi to modules you import. This is **experimental and untested on
+real hardware** (nobody has tried it with a real sensor or button yet), and it is **off by default**.
+
+* **What it does:** a module can read the room's temperature, humidity, air pressure or light from a sensor you set
+  up once (SHT3x, SHT4x, AHT20, BME280 or BH1750, each marked "unverified"), and take short presses of a button you
+  wire up. With a second tick at import, a module can also watch a switch or talk directly to one I2C device. Each pin
+  and address you give a module is that module's alone.
+* **What it doesn't:** Bongo itself does nothing with them: a sensor or a button does nothing until a module you
+  installed uses it. There is no output of any kind (no LEDs, relays or buzzers), no SPI or UART, and nothing new is
+  installed on the Pi.
+* **Switching it on:** Settings → Device → Hardware. While it is off, none of it runs. On, the Hardware box shows the
+  free pins, I2C and which module has what; give each module its pin or address in its card under Settings → Modules.
+* **I2C** (for sensors) is off on a new Pi. Sign in to the Pi, run `sudo raspi-config`, choose Interface Options, then
+  I2C, then restart the Matrix. Then press **Look for I2C devices** in the Hardware box, and **Set up as a sensor**.
+  Buttons work without it.
+* **Wiring:** on the Adafruit HAT or Bonnet the free pins are GPIO 19 (header pin 35) and GPIO 25 (pin 22), and
+  GPIO 7–11 while SPI is off; the Hardware box lists them. Wire a **button between its pin and ground**: the pin is
+  pulled up, and a press is when it falls. Sensors go on SDA (pin 3) and SCL (pin 5). A BH1750 light sensor must have
+  its **ADDR pin low (address 0x23)**. 0x68 is the HAT's clock and is never offered, nor are 0x00–0x07 and
+  0x78–0x7F (reserved by the I2C standard) or an address a kernel driver already has.
+* **Be careful:** 3.3 V only into a pin, never 5 V; at most 16 mA a pin; a resistor of about 1 kΩ in series on an
+  input line; short wires, away from the panel's ribbon cable; power off while wiring. A module you let talk to a
+  device directly can change its settings, and some changes can damage it for good: the import review says so.
+* **Flicker hasn't been measured.** If you wire something up, watch the panel for shimmer, uneven brightness or a
+  stutter, and compare with Hardware switched off. Then, with the display playing, run the selftest
+  (`sudo ./venv/bin/python -m bongo hardware selftest` in `/home/admin/matrix`; with Docker,
+  `sudo docker compose exec matrix python -m bongo hardware selftest`). Its report is printed, not kept in the logs:
+  copy it and send it, with the file from **Logs → Download logs** and a note of what you wired, to the project's
+  [GitHub issues](https://github.com/SpaceWaffle42/BongoMatrix/issues).
+
+To write a module that uses hardware, see [docs/HARDWARE.md](docs/HARDWARE.md) and "Hardware (experimental)" in
+[docs/MODULES.md](docs/MODULES.md).
+
 ## Panel settings
 
 Everything about how the panel is wired and driven is in **Settings → Device → Advanced: panel**, a closed box that shows

@@ -9,12 +9,15 @@ It has nothing to do with the player: no frame ever waits for a tick. The tick r
 process is stopped: off still means not loaded or run at all.
 
 What comes back from a tick is small and checked here: a status line (bongo/abilities.py) and what it asks of
-the panel (bongo/controls.py).
+the panel (bongo/controls.py). What goes with a tick, for a module that asked for hardware (module API 3): the known
+kinds it may read ("readings", as the panel's status goes) and its buttons' presses since the last tick ("presses").
 """
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import logging
+import sys
 import threading
 from zoneinfo import ZoneInfo
 
@@ -68,6 +71,11 @@ class Runner(threading.Thread):
         self.ticks = 0
         self.refused: list = []
         self.child = None             # the module's process, as last asked
+        self.presses = collections.deque(maxlen=16)   # its buttons' presses while none of its screens was on the panel
+
+    def press(self, name: str) -> None:
+        """A press for its background task, given at the next tick (``bongo.hardware.service.deliver``)."""
+        self.presses.append(name)
 
     def run(self):
         from bongo.abilities import STORE
@@ -111,7 +119,18 @@ class Runner(threading.Thread):
         msg = {"op": "tick", "now": now.isoformat(), "settings": STORE.values(self.module_id, asked), "refused": self.refused}
         if "status" in allowed and CONTROLS is not None:
             msg["panel"] = CONTROLS.status()
-        header = child.call(msg, TICK_WAIT, most_body=0)   # (an answer to a tick is a few words, never a frame)
+        kinds = (asked.get("hardware") or {}).get("readings")
+        hardware = sys.modules.get("bongo.hardware.service")   # (only ever loaded while Hardware is on)
+        if kinds:
+            msg["readings"] = hardware.readings_for(self.module_id, kinds) if hardware is not None else {}
+        presses = [self.presses.popleft() for _ in range(len(self.presses))]
+        if presses:
+            msg["presses"] = presses
+        try:
+            header = child.call(msg, TICK_WAIT, most_body=0)   # (an answer to a tick is a few words, never a frame)
+        except remote.ChildError:             # (busy, or it failed: the presses wait for the next tick, in order)
+            self.presses.extendleft(reversed(presses))
+            raise
         self.ticks += 1
         if self.gone.is_set():
             return 0.0

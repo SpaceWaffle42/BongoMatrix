@@ -15,6 +15,7 @@ import * as deeplink from './deeplink.js';
 import { brightnessBox } from './daylight.js';
 import { backupCard } from './backup.js';
 import { storageBox } from './storage.js';
+import { hardwareBox } from './hardware.js';
 
 /** The cards, by a name that never changes (their order is saved on the Matrix: config ``settings_layout``). */
 const CARDS = [['safe_area', () => safeAreaCard()], ['device', () => deviceCard()], ['modules', () => modulesCard()],
@@ -308,6 +309,7 @@ function deviceCard() {
     h('p', { class: 'muted tiny flush' }, 'Shows "Back after a power cut" on the panel for 10 seconds when the Matrix starts again after losing power. '
       + "Off by default: if it's switched off at the wall every night, you'd see it every morning. Logs notes it either way."),
     h('div', { class: 'row end' }, save),
+    hardwareBox(),   // Settings > Device > Hardware: experimental, off by default (js/hardware.js)
     advancedPanelBox(),
     restartBox());
 }
@@ -655,6 +657,9 @@ function modulesCard() {
   });
   draw();
   addons().then(show);
+  const given = async () => show(await addons(true));   // a pin or an address given in a module's card: its row says so
+  document.addEventListener('bongo:hardware-given', given);
+  onLeave(() => document.removeEventListener('bongo:hardware-given', given));
   // the status lines of modules working in the background, kept fresh (only those lines: nothing else is redrawn)
   const fresh = setInterval(async () => {
     if (document.hidden || !Object.values(imported).some((i) => i.background)) return;

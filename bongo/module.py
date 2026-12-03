@@ -6,10 +6,12 @@ knows anything about it.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import random
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, NamedTuple
 from zoneinfo import ZoneInfo
 
 from PIL import Image
@@ -17,8 +19,155 @@ from PIL import Image
 from bongo.fonts import Fonts
 from bongo.pets import Pet
 
-API = 2   # what a module can count on from this Matrix. 2: ``Background``, ``Module.background``, ``home_connect``
-#           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network")
+API = 3   # what a module can count on from this Matrix. 2: ``Background``, ``Module.background``, ``home_connect``
+#           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network").
+#           3: the "hardware" ability (bongo/abilities.py: readings, buttons, raw "gpio_in" and "i2c"), experimental,
+#           and off on a Matrix until its owner switches Settings > Device > Hardware on
+
+
+class Reading(NamedTuple):
+    """A known kind of reading from a shared sensor on this Matrix (hardware-scoping.md, section 5): ``value`` (None if
+    the last read failed), ``unit`` ("°C", "%", "hPa" or "lx"), ``at`` (when it was read: a timestamp, as
+    ``time.time()``) and ``ok`` (False: the last read failed)."""
+    value: float | None
+    unit: str
+    at: float
+    ok: bool
+
+
+UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}   # the known kinds (bongo.hardware.rules)
+SAMPLE_READINGS = {"temperature": 21.5, "humidity": 45.0, "pressure": 1013.0, "light": 300.0}   # what previews read
+
+
+def sample_readings(kinds=None, given: dict | None = None) -> dict:
+    """Readings for a preview: the samples (or ``given``: {kind: value}, ``bongo preview --reading``), read just now."""
+    now = time.time()
+    return {k: {"value": float((given or {}).get(k, SAMPLE_READINGS[k])), "unit": UNITS[k], "at": now, "ok": True}
+            for k in (UNITS if kinds is None else kinds) if k in UNITS}
+
+
+def clean_readings(raw) -> dict:
+    """Readings as the Matrix sends them, kept only if they are the right shape: {kind: {"value", "unit", "at", "ok"}}."""
+    out = {}
+    for kind, r in (raw.items() if isinstance(raw, dict) else ()):
+        if kind not in UNITS or not isinstance(r, dict):
+            continue
+        value, at = r.get("value"), r.get("at")
+        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)):
+            continue
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at):
+            continue
+        ok = r.get("ok") is True and value is not None
+        out[kind] = {"value": None if value is None else float(value), "unit": UNITS[kind], "at": float(at), "ok": ok}
+    return out
+
+
+class HardwareError(OSError):
+    """Direct access to a device didn't work (hardware-scoping.md, section 6). An ``OSError``; its words
+    (``str(error)``) say why, in a few words fit for the module's status line: "refused", "the bus is busy", "timed
+    out", "no answer", "hardware unavailable", "hardware is off", "too many requests", "too big", "too noisy" (an input
+    firing over 200 times a second is ignored for 10 seconds), "paused for 30 minutes: it kept the bus busy", "one
+    request at a time", "not on a preview", "only from a background task" or "one I2C call from stop, at most".
+    ``reason`` is the same as a short key ("refused", "busy", "off"...)."""
+
+    def __init__(self, reason: str, text: str | None = None):
+        super().__init__(text or reason)
+        self.reason = reason
+
+
+class Hardware:
+    """``Background.hw``: the devices this module asked for in bongo-module.json ("abilities": {"hardware": {"gpio_in":
+    [...], "i2c": [...]}}) and its owner agreed to with the second tick and wired to a pin or an address in its card. By
+    the module's own names ("door", "co2"), never a pin or an address. Only from its background task (``start``,
+    ``tick``, ``press``, ``settings_changed``; from ``stop``, one I2C call and nothing else, so a sensor can be told to
+    stop or sleep): a call from a screen raises ``HardwareError``. That check is a guard-rail in the module's own
+    process, which its code could get round; the broker's grants, limits and 1 s deadline are what is enforced.
+    Experimental, untested on real hardware."""
+
+    def value(self, name: str) -> int:
+        """The input's level now: 1 (high) or 0 (low). ``HardwareError`` if it can't be read."""
+        return _hardware_call("gpio_value", name)["value"]
+
+    def events(self, name: str) -> list[dict]:
+        """The input's edges since the last call, oldest first: [{"edge": "rising" | "falling", "at": when (a timestamp,
+        as ``time.time()``)}]. At most the last 64 are kept; edges closer than 5 ms are one (debounced). ``HardwareError``
+        if they can't be had, "too noisy" for 10 seconds after it fired over 200 times in a second."""
+        return _hardware_call("gpio_events", name)["events"]
+
+    def i2c(self, name: str) -> "I2CDevice":
+        """One I2C device it asked for ("i2c": [{"name": "co2", ...}]), at the address its owner chose in its card: an
+        ``I2CDevice``. Nothing is asked here; each of the device's calls is one transaction. Experimental, untested on
+        real hardware."""
+        return I2CDevice(name)
+
+
+class I2CDevice:
+    """``self.hw.i2c(name)``: one I2C device on this Matrix's bus, by the module's own name. Each call is one
+    transaction (plain 7-bit messages, to its own address only), from the background task only, and may raise
+    ``HardwareError``: "refused", "the bus is busy", "timed out", "no answer" (nothing answered at its address),
+    "hardware unavailable", "too many requests" (over 5 a second, or over its share of the bus), "too big" (over 32
+    bytes written or 64 read) or "paused for 30 minutes: it kept the bus busy". A call holds the bus for 1 s at most;
+    while it waits, the module's own screen stays on its last frame. Experimental, untested on real hardware."""
+
+    MOST_WRITE, MOST_READ = 32, 64
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"I2CDevice({self.name!r})"
+
+    def write(self, data: bytes) -> None:
+        """Write ``data`` (1 to 32 bytes) to the device."""
+        self._call(_i2c_bytes(data), 0)
+
+    def read(self, n: int) -> bytes:
+        """Read ``n`` bytes (1 to 64) from the device."""
+        return self._call(b"", _i2c_count(n))
+
+    def write_read(self, data: bytes, n: int) -> bytes:
+        """Write ``data`` (1 to 32 bytes), then read ``n`` bytes (1 to 64), as one transaction (a repeated start: how
+        most chips are asked for a register or a command's answer)."""
+        return self._call(_i2c_bytes(data), _i2c_count(n))
+
+    def _call(self, data: bytes, n: int) -> bytes:
+        return _hardware_call("i2c", self.name, write=data, read=n)["data"]
+
+
+def _i2c_bytes(data) -> bytes:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise HardwareError("refused")                   # (bytes only: a str or a list of numbers isn't guessed at)
+    data = bytes(data)
+    if len(data) > I2CDevice.MOST_WRITE:
+        raise HardwareError("too big")
+    if not data:
+        raise HardwareError("refused")
+    return data
+
+
+def _i2c_count(n) -> int:
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise HardwareError("refused")
+    if n > I2CDevice.MOST_READ:
+        raise HardwareError("too big")
+    return n
+
+
+def _hardware_call(op: str, name: str, **fields) -> dict:
+    from bongo.sandbox import host
+    return host.hardware_call(op, name, **fields)
+
+
+_HARDWARE = Hardware()
+
+
+def _reading(readings, kind: str, max_age: float | None) -> Reading | None:
+    r = (readings or {}).get(kind)
+    if not r:
+        return None
+    if max_age is not None and time.time() - r["at"] > max_age:
+        return None
+    return Reading(r["value"], r["unit"], r["at"], r["ok"])
 
 
 @dataclass
@@ -35,9 +184,17 @@ class Context:
     preview: bool = False  # True: a picture for the dashboard (possibly of a made-up moment), not the screen on the panel.
     #                        A module that keeps something going between frames must not let a preview move it on.
     module_settings: dict = field(default_factory=dict)  # an imported module's own settings (its card in Settings), if it has any
+    readings: dict | None = None  # the known kinds it may read (hardware, module API 3): ``reading``
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(self.tz)
+
+    def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
+        """The latest ``kind`` of reading ("temperature", "humidity", "pressure" or "light") from a sensor on this Matrix,
+        if its bongo-module.json asks for it ("abilities": {"hardware": {"readings": [...]}}), Hardware is on and a
+        sensor of that kind is set up: a ``Reading``, else None. ``max_age``: None too if it was read longer ago than
+        that many seconds. Previews get samples (21.5 °C, 45 %, 1013 hPa, 300 lx)."""
+        return _reading(self.readings, kind, max_age)
 
     def canvas(self, colour=(0, 0, 0)) -> Image.Image:
         return Image.new("RGB", (self.width, self.height), colour)
@@ -77,6 +234,11 @@ class Style:
     def act(self, name: str) -> None:
         """Someone pressed one of the module's buttons (``Module.actions``) while this screen is on the panel.
         Called between frames: note what was asked and return at once; ``render`` shows it."""
+
+    def press(self, name: str) -> None:
+        """A short press of a real button wired to the Matrix, one the module asked for ("abilities": {"hardware":
+        {"buttons": [{"name": ...}]}}), while this screen is on the panel (never in a preview). Called between frames:
+        note it and return at once."""
 
 
 class Panel:
@@ -136,6 +298,7 @@ class Background:
         self.settings = settings      # the module's own settings (its card in Settings), secrets included
         self.panel = panel
         self._status = None
+        self._readings: dict = {}     # (given with each tick: ``reading``)
 
     def start(self) -> None:
         """Once, before the first tick."""
@@ -146,10 +309,27 @@ class Background:
     def settings_changed(self) -> None:
         """``self.settings`` has just changed (someone saved the module's card)."""
 
+    def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
+        """As ``Context.reading``: the latest reading of ``kind`` from a sensor on this Matrix, or None."""
+        return _reading(self._readings, kind, max_age)
+
+    @property
+    def hw(self) -> Hardware:
+        """Its devices, by its own names (raw ``gpio_in`` inputs: ``self.hw.events("door")``, ``self.hw.value("door")``;
+        an ``i2c`` device: ``self.hw.i2c("co2").write_read(...)``). See ``Hardware``; every call may raise
+        ``HardwareError``."""
+        return _HARDWARE
+
+    def press(self, name: str) -> None:
+        """A short press of one of its real buttons while none of its screens is on the panel: called just before the
+        next ``tick``. (While one is, that screen's ``Style.press`` gets it.)"""
+
     def stop(self) -> None:
         """The module is being switched off, removed or updated, or the Matrix is stopping: say goodbye (close a
         connection, tell the far end you are going) in at most 2 seconds. Past that the process is stopped
-        anyway. Not called after a crash or a hang. The panel controls can't be used from here."""
+        anyway. Not called after a crash or a hang. The panel controls can't be used from here. One I2C call may be
+        made (``self.hw.i2c(name)``: to tell a sensor to stop measuring or sleep), with the usual 1 s deadline; any
+        other hardware call raises ``HardwareError``."""
 
     def report(self, text: str, ok: bool = True) -> None:
         """The module's one-line status in the dashboard ("Connected", or what's wrong in a few words: up to 80

@@ -67,6 +67,21 @@ def _setting(text: str):
         return key, value
 
 
+def _reading(text: str) -> tuple[str, float]:
+    """'temperature=19.5': what ``ctx.reading`` gives a preview (hardware, the known kinds)."""
+    from bongo.module import UNITS
+    kind, _, value = text.partition("=")
+    if kind not in UNITS:
+        raise argparse.ArgumentTypeError(f"{kind!r} isn't a kind of reading ({', '.join(UNITS)})")
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number") from None
+    if number != number or number in (float("inf"), float("-inf")):
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number")
+    return kind, number
+
+
 def _margins(text: str) -> dict:
     """'2' or '1,2' or '1,2,1,2' (CSS order: top, right, bottom, left)."""
     values = [int(v) for v in text.split(",")]
@@ -182,6 +197,33 @@ def _hardware(config):
         sys.exit(f"bongo: {error}")
 
 
+def follow_hardware(config: dict, load, live=None) -> None:
+    """Settings > Device > Hardware (experimental): its helper and broker run only while it is on and the panel is up.
+    Off, nothing of the hardware support is imported, unless it was on a moment ago (then it is stopped). ``live``:
+    where a button's press goes while its module is on the panel."""
+    if cfg.hardware_enabled(config) or "bongo.hardware.service" in sys.modules:
+        try:
+            from bongo.hardware import service
+            service.follow(config, load, live)
+        except Exception:  # noqa: BLE001 - hardware is never fatal: the panel plays on
+            logging.warning("hardware couldn't be started", exc_info=True)
+
+
+def stop_at_exit() -> None:
+    """The display is stopping: the background tasks' ``stop`` first (its one I2C call still has Hardware), then
+    Hardware, if it was ever on (one hook, however often it was switched on), then (its own hook) every module's process."""
+    from bongo.sandbox import background
+    try:
+        background.stop_all()
+    finally:
+        service = sys.modules.get("bongo.hardware.service")
+        if service is not None:
+            try:
+                service.stop(False)
+            except Exception:  # noqa: BLE001 - stopping: nothing left to tell
+                logging.warning("hardware couldn't be stopped", exc_info=True)
+
+
 def sleeping_now(config_path) -> bool:
     """Whether the saved config says it is the Matrix's sleep hours right now (False: no sleep hours, or a config that can't say)."""
     try:
@@ -281,6 +323,9 @@ def main(argv=None) -> int:
                          help="the panel to preview: 64x32 (default), 128x32 or 64x64")
     preview.add_argument("--safe-area", type=_margins, metavar="T,R,B,L",
                          help="preview inside a safe area; the hidden border is tinted")
+    preview.add_argument("--reading", action="append", default=[], type=_reading, metavar="KIND=VALUE",
+                         help="what ctx.reading(KIND) gives (temperature, humidity, pressure or light); the rest read "
+                              "the samples (21.5 °C, 45 %%, 1013 hPa, 300 lx)")
     calibrate = sub.add_parser("calibrate")
     calibrate.add_argument("--margins", type=_margins, metavar="T,R,B,L",
                            help="try margins without saving (default: the config's safe_area)")
@@ -290,6 +335,11 @@ def main(argv=None) -> int:
     update = sub.add_parser("update", help="check for, or install, a new version (see bongo/update.py)")
     update.add_argument("--apply", action="store_true", help="install it (the updater service runs this)")
     update.add_argument("--config", default=str(cfg.DEFAULT_PATH))
+    hardware = sub.add_parser("hardware", help="extra hardware for imported modules (experimental, untested on real hardware)")
+    hardware_sub = hardware.add_subparsers(dest="hardware_command", required=True)
+    selftest = hardware_sub.add_parser("selftest", help="a report on the pins, the I2C bus and the helper, to send with Logs")
+    selftest.add_argument("--config", default=str(cfg.DEFAULT_PATH))
+    selftest.add_argument("--fake", metavar="FILE", help="use a fake bus described in FILE (for trying it out)")
     run = sub.add_parser("run")
     run.add_argument("--config", default=str(cfg.DEFAULT_PATH))
     args = parser.parse_args(argv)
@@ -347,6 +397,11 @@ def main(argv=None) -> int:
             print(f"{module.id:<16} {module.name:<20} styles: {', '.join(module.styles)}")
         return 0
 
+    if args.command == "hardware":
+        from bongo.hardware import selftest   # (only when asked for: the switch decides what it may touch)
+        print(selftest.report(cfg.load(args.config), fake_path=args.fake))
+        return 0
+
     if args.command == "update":
         from bongo import update
 
@@ -365,7 +420,9 @@ def main(argv=None) -> int:
 
         cols, rows = (int(n) for n in args.size.split("x"))
         area = SafeArea(**(args.safe_area or {}), panel_width=cols, panel_height=rows)
-        ctx = Context(width=area.width, height=area.height, rng=random.Random(args.seed))
+        from bongo.module import sample_readings
+        ctx = Context(width=area.width, height=area.height, rng=random.Random(args.seed),
+                      readings=sample_readings(given=dict(args.reading)))   # (a preview: samples, or --reading)
         style = modules[args.module].create(args.style, dict(args.set), ctx)
         panel = RecordingPanel(cols, rows)
         start = dt.datetime.now()
@@ -445,6 +502,7 @@ def main(argv=None) -> int:
     import threading
     live.panel_up = True
     live.beat()   # starting up doesn't count against it
+    follow_hardware(config, lambda: cfg.load(Path(args.config)), live)   # (now the panel is up, before any module's child starts)
     from bongo import addons as _addons
     _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
@@ -455,9 +513,10 @@ def main(argv=None) -> int:
     background.attach(live, modules, lambda: cfg.load(Path(args.config)))   # the controls an imported module may use
     background.sync(config)   # ...and the background tasks of the ones switched on (each in its own child process)
     import atexit
-    atexit.register(background.stop_all)
+    atexit.register(stop_at_exit)   # (registered after remote.stop_all, so it runs before it)
     threading.Thread(target=live.watch, args=(threading.Event(),), daemon=True, name="watchdog").start()
     def play_config(config, first):
+        follow_hardware(config, lambda: cfg.load(Path(args.config)), live)   # (after the panel is up; off: nothing loads)
         schedule = Schedule.from_config(config)
         if not first:
             schedule.boot = None  # the boot screen plays once, not after a dashboard save

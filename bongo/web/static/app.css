@@ -852,3 +852,35 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
   .pet-page .editor-preview.enlarged { --cap: 100vw; }
   .pet-page .editor-preview.enlarged .led-canvas { cursor: zoom-out; }
 }
+
+/* Settings > Device > Hardware, a module card's hardware and the import review's second tick (js/hardware.js) */
+.hw-box { border: 1px solid var(--line); padding: 12px; gap: 12px; }
+.hw-top { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.hw-title { margin: 0; font-size: 14px; font-weight: 600; }
+.hw-top .hw-tag { margin-left: auto; }
+@media (max-width: 719.98px) {   /* a phone: the title and the tag on one line, the switch under them */
+  .hw-top .switch { order: 3; flex-basis: 100%; }
+  .hw-top .hw-tag { margin-left: 0; }
+}
+.hw-head4 { margin: 0; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); font-weight: 500; }
+.hw-callout { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; background: #15181C; border: 1px solid var(--line); font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+.hw-callout strong { color: var(--text); font-weight: 600; }
+.hw-callout.amber { background: var(--amber-bg); border-color: #5A4A1A; }
+.hw-callout.amber strong { color: var(--warn); }
+.hw-callout.red { background: var(--danger-bg); border-color: var(--danger-line); color: #FFB3B8; }
+.hw-callout.red strong { color: #FFB3B8; }
+.hw-warn { padding: 10px 12px; background: var(--amber-bg); border: 1px solid #5A4A1A; font-size: 12px; color: var(--soft); }
+.hw-warn strong { color: var(--warn); font-weight: 600; }
+.hw-free { color: var(--ok); flex: none; }
+.hw-ok { color: var(--ok); }
+.hw-setup { padding: 10px; border: 1px solid var(--line); background: #15181C; }
+.hw-right { text-align: right; }
+.fact-row .hw-right { flex: 1 1 auto; min-width: 0; }   /* (a long device or module name wraps on a phone, never past the box) */
+.hw-yellow { color: var(--warn); }
+.hw-line { align-items: baseline; color: var(--soft); }
+.hw-item { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--line); }
+.hw-flicker { margin: 0; padding: 10px 12px; background: #15181C; border: 1px solid var(--line); color: var(--soft); font-size: 12px; }
+.hw-tick { display: flex; gap: 8px; align-items: flex-start; margin-left: 26px; padding: 10px; border: 1px solid #5A4A1A; background: var(--amber-bg); cursor: pointer; }
+.hw-tick.off { opacity: .55; cursor: not-allowed; }
+.hw-stress { color: var(--amber-hover); font-weight: 600; }
+.tag.hw-tag-s { margin-left: 0; font-size: 11px; }

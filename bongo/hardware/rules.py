@@ -1,5 +1,6 @@
 """The rules for pins and addresses on a Matrix that has extra hardware beside its panel (design: hardware-scoping.md,
-sections 2, 6 and 7). Pure: it opens no device, reads no file (bar ``read_overlay_facts``, which only looks) and
+sections 2, 6 and 7). Pure: it opens no device, reads no file (bar ``read_overlay_facts`` and ``i2c_bus_present``, which
+only look) and
 imports nothing from the rest of Bongo, so it can be tested anywhere. Nothing here is imported at start-up unless the
 Hardware switch is on.
 
@@ -29,6 +30,8 @@ ALL_GPIO = frozenset(range(28))    # the Pi's header GPIO0-GPIO27
 SYSTEM_PINS = frozenset({0, 1, 2, 3, 14, 15})
 FREE_PINS = (19, 25)               # unused on the HAT
 SPI_PINS = (7, 8, 9, 10, 11)       # SPI0: offered as plain inputs only while the SPI overlay is checked to be off
+# The header pin of each GPIO that can ever be offered, for the owner wiring it (Settings > Device > Hardware, a module's card)
+HEADER_PINS = {7: 26, 8: 24, 9: 21, 10: 19, 11: 23, 19: 35, 25: 22}
 # (GPIO24 is never offered, even with a short panel: it is only ever in the deny-list, for 64 rows or more)
 
 
@@ -200,9 +203,36 @@ def i2c_default_ok(address) -> bool:
     return i2c_refusal(address) is None and i2c_warning(address) is None
 
 
+def i2c_bus_present(root: str = "/") -> bool:
+    """Is I2C bus 1 switched on (its device node there)? Only looks: never opens it. Asked only while Hardware is on."""
+    return os.path.exists(os.path.join(root, "dev", "i2c-1"))
+
+
 def scan_addresses() -> list:
     """The addresses 'Look for I2C devices' probes."""
     return [a for a in range(0x08, 0x78) if a not in SCAN_SKIP]
+
+
+# --- the known kinds: the sensors the core has drivers for (hardware-scoping.md, section 5) ----------------------------------
+# Each is marked "unverified" in the box until real reports come in. The drivers themselves (bongo/hardware/drivers.py)
+# run only in the hardware helper; this table is pure, for the box and the cards.
+DRIVERS = {
+    "sht3x": {"label": "SHT3x", "addresses": (0x44, 0x45), "kinds": ("temperature", "humidity")},
+    "sht4x": {"label": "SHT4x", "addresses": (0x44, 0x45, 0x46), "kinds": ("temperature", "humidity")},
+    "aht20": {"label": "AHT20", "addresses": (0x38,), "kinds": ("temperature", "humidity")},
+    "bme280": {"label": "BME280", "addresses": (0x76, 0x77), "kinds": ("temperature", "humidity", "pressure")},
+    "bh1750": {"label": "BH1750", "addresses": (0x23,), "kinds": ("light",)},   # (not 0x5C: the scan never looks there)
+}
+UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}
+
+
+def drivers_at(address) -> list:
+    """The drivers whose chip can be at ``address`` (none: it can't be set up as a sensor)."""
+    try:
+        address = parse_address(address)
+    except ValueError:
+        return []
+    return [name for name, d in DRIVERS.items() if address in d["addresses"]]
 
 
 # --- a panel change that would clash with what is assigned --------------------------------------------------------------------

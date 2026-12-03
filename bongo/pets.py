@@ -16,9 +16,11 @@ home's piece; the options each animal has are in ``resources/pet/decor/decor.jso
 The animals are all our own art (tools/build_house_pets.py) and ship with every build.
 
 ``collar`` ("" for none) is worn every day; with ``dress_up`` on (the default) she also dresses
-for the season: a Santa hat or reindeer antlers through December to Boxing Day, a bow or heart
-glasses in the days before Valentine's and cupid's on the day. Each animal has its own version of
-each piece (a wreath for the dog's antlers, a Rudolph nose for the bunny's...).
+for the season: a Santa hat through December to Boxing Day, a bow or heart glasses in the days
+before Valentine's and cupid's on the day. Each animal has its own version of each piece. The
+``antlers`` piece (the reindeer antlers, the dog's wreath, the bunny's Rudolph nose...) is still in
+every animal's art but the calendar never puts it on: on a 64x32 panel the cat's antlers looked like
+candles, not antlers, so Christmas is the Santa hat only (Billy, 3 Dec 2026).
 """
 from __future__ import annotations
 
@@ -87,7 +89,7 @@ def wearing(pet: "Pet", day: dt.date) -> tuple:
     out = [f"collar_{pet.collar}"] if pet.collar else []
     if pet.dress_up:
         if day.month == 12 and day.day <= 26:
-            out.append("santa_hat" if day.day in (24, 25) or day.day % 2 == 0 else "antlers")
+            out.append("santa_hat")   # every day: never the antlers (see the module docstring)
         elif day.month == 2 and 10 <= day.day <= 14:
             out.append("cupid" if day.day == 14 else "red_bow" if day.day % 2 == 0 else "heart_glasses")
     return tuple(out)

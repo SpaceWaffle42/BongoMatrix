@@ -4,10 +4,15 @@ here runs before the module's own code is loaded, and the module never sees the 
 It answers, over stdin/stdout (``wire.py``):
     {"op": "describe"}                                  -> the module's name, settings and styles
     {"op": "create", "style", "settings", "ctx"}        -> {"h": handle}
-    {"op": "render", "h", "now", "hand_over_at"}                -> {"finished": bool, "busy": bool} + the frame's RGB bytes
-    {"op": "tick", "now", "settings", "panel", "refused"}       -> {"every", "status", "commands"}: its background task
+    {"op": "render", "h", "now", "hand_over_at", "readings"?}   -> {"finished": bool, "busy": bool} + the frame's RGB bytes
+    {"op": "press", "h", "name"}                                -> one of its real buttons, on the panel now (Style.press)
+    {"op": "tick", "now", "settings", "panel", "refused", "readings"?, "presses"?}
+                                                                -> {"every", "status", "commands"}: its background task
     {"op": "close", "h"}  /  {"op": "bye"}
-(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.)
+(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.
+"readings": the known kinds it may read, ``Context.reading``; "presses": its buttons' presses while off the panel.)
+Direct access to hardware (``Background.hw``) goes from here straight to the hardware broker's socket, not over stdin:
+``hardware_call``.
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ from zoneinfo import ZoneInfo
 from bongo.sandbox import wire
 
 MOST_SCREENS = 24   # style instances kept at once; the oldest goes when another starts
+MOST_PRESSES = 16   # presses passed to a background task at one tick
 
 
 def _plain(value):
@@ -130,6 +136,134 @@ def home_connect(timeout: float = 5.0):
         raise
 
 
+# -- direct access to hardware (``bongo.module.Hardware``, hardware-scoping.md sections 4 and 6) ----------------------------
+# Only from the module's background task: ``_Task`` opens the door around its calls (one thread serves the module,
+# so a screen's render can never run while it is open). That door is a guard-rail, not enforcement: it lives in the
+# module's own process, whose code could open it or reach the socket itself; the broker enforces (grants, limits, the
+# 1 s deadline). The broker's socket is bound into the jail only for an
+# installed module whose owner agreed to its direct access, and only while Hardware runs ("hardware" in the spec;
+# "hardware_off" while it is off). Switching Hardware on or off restarts such a module's process (service.py), so the
+# socket it has is always the one that is there.
+# From the task's ``stop`` (step 9b's choice): one I2C call, with the usual 1 s deadline, so a sensor can be told to
+# stop measuring or sleep (an SCD40 left measuring refuses the next "start"); inputs are not read from there.
+HW_WAIT = 3.0                 # s for the broker's answer (it allows a call 1 s; the rest is the trip)
+I2C_CALL = 1.0                # s a transaction may take (the broker holds it to this too)
+STOP_CALLS = 1                # I2C calls from ``stop``, at most
+_hw = {"open": False, "sock": None, "reader": None, "asked": 0, "stop_left": 0}
+
+
+def _hw_refusal(op: str = "") -> tuple[str, str] | None:
+    """Why a call can't be made at all, or None: (reason, words)."""
+    trial = SPEC is not None and str(SPEC.get("id", "")).startswith("try-")   # (addons.TRIAL_PREFIX: the import's test screen)
+    if SPEC is None or trial:
+        return "preview", "not on a preview"
+    if not _hw["open"] or (_hw["open"] == "stop" and op != "i2c"):
+        return "screen", "only from a background task"
+    if _hw["open"] == "stop" and _hw["stop_left"] <= 0:
+        return "stop", "one I2C call from stop, at most"
+    if _hw["open"] == "stop":
+        _hw["stop_left"] -= 1                 # (counted here: a call refused below, Hardware off, counts too)
+    if SPEC.get("hardware_off"):
+        return "off", "hardware is off"
+    if not SPEC.get("hardware"):
+        return "refused", "refused"
+    return None
+
+
+def _hw_close() -> None:
+    sock, _hw["sock"], _hw["reader"] = _hw["sock"], None, None
+    if sock is not None:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _hw_connect() -> None:
+    from bongo.hardware import wire as hw_wire
+    from bongo.module import HardwareError
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(HW_WAIT)
+        s.connect(SPEC["hardware"])
+        _hw["sock"], _hw["reader"] = s, hw_wire.Reader(s.fileno(), hw_wire.MOST_MODULE * 4)
+        hello = _hw_exchange({"op": "hello", "module": SPEC["id"]})
+    except BaseException:
+        _hw_close()
+        raise
+    if hello.get("ok") is not True:           # (not this module's to use, or too many connections)
+        _hw_close()
+        reason = hello.get("reason") if hello.get("reason") in hw_wire.REASONS else "refused"
+        raise HardwareError(reason, hw_wire.REASONS[reason])
+
+
+def _hw_exchange(msg: dict) -> dict:
+    from bongo.hardware import wire as hw_wire
+    _hw["asked"] = _hw["asked"] % (2 ** 31 - 2) + 1
+    msg = {"id": _hw["asked"], **msg}
+    _hw["sock"].sendall(hw_wire.encode(msg, hw_wire.MOST_MODULE))
+    while True:
+        reply = _hw["reader"].read(idle=HW_WAIT)
+        if reply.get("id") == msg["id"]:         # (any other: a stale answer, dropped)
+            return reply
+
+
+def hardware_call(op: str, name: str, write: bytes = b"", read: int = 0) -> dict:
+    """One request to the broker for the module's device ``name``: the reply (``value``, ``events`` or, for "i2c",
+    ``data``: the ``read`` bytes read), or ``HardwareError``. Reconnects once if the connection it had has gone (the
+    broker closes an idle one). ``write``/``read`` are checked by ``bongo.module.I2CDevice`` first."""
+    from bongo.module import HardwareError
+    if why := _hw_refusal(op):
+        raise HardwareError(*why)
+    from bongo.hardware import wire as hw_wire
+    if not isinstance(name, str) or not hw_wire.NAME.fullmatch(name):   # (off the wire's rules: the broker would hang up)
+        raise HardwareError("refused")
+    if op == "i2c":
+        if (not isinstance(write, bytes) or len(write) > hw_wire.MOST_WRITE or not isinstance(read, int)
+                or isinstance(read, bool) or not 0 <= read <= hw_wire.MOST_READ or not (write or read)):
+            raise HardwareError("refused")
+        msg = {"op": "i2c", "dev": name, "write": write.hex(), "read": read, "timeout": I2C_CALL}
+    else:
+        msg = {"op": op, "pin": name}
+    unavailable = HardwareError("unavailable", hw_wire.REASONS["unavailable"])
+    reply = None
+    for attempt in (0, 1):
+        fresh = _hw["sock"] is None
+        try:
+            if fresh:
+                _hw_connect()
+            reply = _hw_exchange(msg)
+            break
+        except HardwareError:
+            raise
+        except TimeoutError:
+            _hw_close()
+            raise HardwareError("timed out") from None
+        except (OSError, hw_wire.WireError):     # (gone, refused, or something off the wire's rules)
+            _hw_close()
+            if fresh or attempt:
+                raise unavailable from None
+    if reply.get("ok") is not True:
+        reason = reply.get("reason") if reply.get("reason") in hw_wire.REASONS else "unavailable"
+        raise HardwareError(reason, hw_wire.REASONS[reason])
+    if op == "i2c":
+        data = reply.get("data")
+        if not isinstance(data, str) or len(data) != 2 * read or not hw_wire.HEX.fullmatch(data):
+            raise unavailable                    # (not what was asked for: never handed on as if it were)
+        return {"data": bytes.fromhex(data)}
+    if op == "gpio_value":
+        value = reply.get("value")
+        return {"value": value if value in (0, 1) and not isinstance(value, bool) else 0}
+    import time
+    now = time.time()
+    events = []
+    for e in (reply.get("events") if isinstance(reply.get("events"), list) else [])[:64]:
+        ago = e.get("ago") if isinstance(e, dict) else None
+        if isinstance(ago, (int, float)) and not isinstance(ago, bool) and 0 <= ago <= 3600 and e.get("edge") in ("rising", "falling"):
+            events.append({"edge": e["edge"], "at": now - ago})   # (a duration on the wire: each side has its own clock)
+    return {"events": events}
+
+
 def load(folder: str, module_id: str):
     """The folder's ``MODULE``, imported as a package of its own (``bongo_ext_<id>``)."""
     name = f"bongo_ext_{module_id}"
@@ -148,7 +282,7 @@ def load(folder: str, module_id: str):
 
 
 def context(info: dict):
-    from bongo.module import Context
+    from bongo.module import Context, clean_readings
 
     global SETTINGS
     if isinstance(info.get("module_settings"), dict):
@@ -156,7 +290,7 @@ def context(info: dict):
     return Context(width=int(info.get("width", 64)), height=int(info.get("height", 32)),
                    tz=ZoneInfo(info["tz"]) if info.get("tz") else None, rng=random.Random(info.get("seed")),
                    home=info.get("home"), calendar=info.get("calendar"), preview=bool(info.get("preview")),
-                   module_settings=dict(SETTINGS))
+                   module_settings=dict(SETTINGS), readings=clean_readings(info.get("readings")))
 
 
 class _Task:
@@ -166,35 +300,49 @@ class _Task:
         self.module, self.task, self.panel, self.given = module, None, None, None
 
     def stop(self) -> None:
-        """Its ``Background.stop``, once, if it was started (asks of the panel made there go nowhere)."""
+        """Its ``Background.stop``, once, if it was started (asks of the panel made there go nowhere). One I2C call
+        may be made from it (``STOP_CALLS``), nothing else of its hardware."""
         task, self.task = self.task, None
         if task is not None:
-            task.stop()
+            _hw["open"], _hw["stop_left"] = "stop", STOP_CALLS
+            try:
+                task.stop()
+            finally:
+                _hw["open"], _hw["stop_left"] = False, 0
 
     def tick(self, msg: dict) -> dict:
         global SETTINGS
-        from bongo.module import Panel
+        from bongo.module import Panel, clean_readings
 
         if self.module.background is None:
             raise ValueError("MODULE has no background task")
         settings = msg.get("settings") if isinstance(msg.get("settings"), dict) else {}
         changed, self.given = settings != self.given, settings   # (not SETTINGS: a screen may have been handed the new ones first)
         SETTINGS = settings
-        if self.task is None:
-            panel = Panel()
-            task = self.module.background(dict(settings), panel)
-            task.start()
-            self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
-        elif changed:
-            self.task.settings = dict(settings)
-            self.task.settings_changed()
-        task, panel = self.task, self.panel
-        panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
-        now = dt.datetime.fromisoformat(msg["now"])
+        _hw["open"] = True                            # (its devices may be used from here: the background task only)
         try:
-            task.tick(now)
+            if self.task is None:
+                panel = Panel()
+                task = self.module.background(dict(settings), panel)
+                task.start()
+                self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
+            elif changed:
+                self.task.settings = dict(settings)
+                self.task.settings_changed()
+            task, panel = self.task, self.panel
+            panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
+            task._readings = clean_readings(msg.get("readings"))
+            now = dt.datetime.fromisoformat(msg["now"])
+            presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
+            try:
+                for name in presses[:MOST_PRESSES]:   # (its buttons, pressed while none of its screens was on the panel)
+                    if isinstance(name, str):
+                        task.press(name)
+                task.tick(now)
+            finally:
+                asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
         finally:
-            asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
+            _hw["open"] = False
         status = getattr(task, "_status", None)
         return {"ok": True, "every": _every(task.every), "status": status if isinstance(status, dict) else None,
                 "commands": _plain(asked)}
@@ -244,6 +392,9 @@ def serve(module, stdin, out) -> None:
                     now = now.astimezone(zones[msg["h"]])
                 ends = msg.get("hand_over_at")
                 style.hand_over_at = float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) else None
+                if "readings" in msg:                # (the known kinds it may read now: Context.reading)
+                    from bongo.module import clean_readings
+                    style.ctx.readings = clean_readings(msg["readings"])
                 img = style.render(now)
                 if img.size != (style.ctx.width, style.ctx.height):
                     raise ValueError(f"render gave a {img.size[0]}x{img.size[1]} frame, not {style.ctx.width}x{style.ctx.height}")
@@ -259,6 +410,10 @@ def serve(module, stdin, out) -> None:
             elif op == "act":
                 if msg.get("name") in module.actions:
                     screens[msg["h"]].act(msg["name"])
+                stdout.send({"ok": True})
+            elif op == "press":                      # one of its real buttons (the Matrix sends only its own names)
+                if isinstance(msg.get("name"), str):
+                    screens[msg["h"]].press(msg["name"])
                 stdout.send({"ok": True})
             elif op == "tick":
                 stdout.send(task.tick(msg))

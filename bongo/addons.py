@@ -129,7 +129,14 @@ def spec_for(module_id: str, info: dict) -> dict:
     return {"id": module_id, "dir": str(folder() / module_id), "data": str(work_dir(module_id)), "uid": info["uid"],
             "net": "gate" if info.get("only_listed", True) else "open", "sites": info.get("sites", []),
             **({"settings": True} if abilities.has_card(info.get("abilities")) else {}),   # (it has settings of its own)
+            **_readings(info.get("abilities")),   # (the known kinds it asked for: sent with each frame and tick)
             "stay": bool((info.get("abilities") or {}).get("stay"))}   # (Style.stay: kept while live only if it asked, and was let)
+
+
+def _readings(asked) -> dict:
+    """{"readings": the kinds of reading it asked for} for its child's spec, or nothing (hardware, module API 3)."""
+    kinds = (((asked or {}) if isinstance(asked, dict) else {}).get("hardware") or {}).get("readings")
+    return {"readings": list(kinds)} if kinds else {}
 
 
 def apply_home(module_id: str, info: dict | None) -> None:
@@ -204,8 +211,8 @@ def is_imported(module) -> bool:
     return getattr(module, "_imported", False)
 
 
-def public(module_id: str, info: dict, blocked: list[str] | None = None) -> dict:
-    """What the dashboard shows of an imported module."""
+def public(module_id: str, info: dict, blocked: list[str] | None = None, hardware_on: bool = False) -> dict:
+    """What the dashboard shows of an imported module. ``hardware_on``: Settings > Device > Hardware."""
     from bongo import abilities
     keys = ("name", "version", "author", "description", "homepage", "source", "sites", "installed", "update", "sign_in")
     asked = info.get("abilities") or {}
@@ -214,7 +221,10 @@ def public(module_id: str, info: dict, blocked: list[str] | None = None) -> dict
             # what it was allowed at import, in words; whether it has a card of its own; what it last said of itself
             "abilities": abilities.words(asked), "background": bool(asked.get("background")),
             "card": abilities.has_card(asked), "screens": bool((info.get("described") or {}).get("styles")),
-            "status": abilities.STORE.status(module_id) if asked.get("background") else None}
+            "status": abilities.STORE.status(module_id) if asked.get("background") else None,
+            # what it asked of the hardware: whether Hardware is on here, and when its raw access was agreed to
+            **({"hardware": {**abilities.review(asked, hardware_on), "agreed": info.get("hardware_agreed")}}
+               if abilities.asks_hardware(asked) else {})}
 
 
 # -- checking a module's folder ----------------------------------------------------------------------------
@@ -488,10 +498,11 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
     module_id = manifest["id"]
     asked = manifest.get("abilities") or {}
     spec = {"id": TRIAL_PREFIX + module_id, "module_id": module_id, "dir": str(dest), "data": str(dest.parent / "work"), "uid": uid,
-            "net": "gate", "sites": manifest["sites"],
+            "net": "gate", "sites": manifest["sites"], **_readings(asked),   # (a preview: sample readings, never real ones)
             # not trusted yet: its screens are tried with its settings' defaults (never what was typed into an
             # installed version), its background task isn't run, and it has no home-network address
-            **({"settings": {f["name"]: f.get("default", "") for f in abilities.fields(asked)}} if abilities.has_card(asked) else {})}
+            **({"settings": {f["name"]: f.get("default", "") for f in abilities.fields(asked, assignments=False)}}
+               if abilities.has_card(asked) else {})}
     child = remote.Child(spec)
     started = time.monotonic()
     try:
@@ -574,7 +585,8 @@ class Job:
         self._secret = None          # that token (bongo/linkfetch.py): never in public(), never logged
         self.waiting = 0.0           # when it reached the picker
 
-    def public(self) -> dict:
+    def public(self, hardware_on: bool = False) -> dict:
+        """``hardware_on``: Settings > Device > Hardware (the review says when it is off)."""
         out = {"token": self.token, "step": self.step, "state": self.state, "message": self.message, "source": self.source}
         if self.state == "failed" and self.needs_token:
             out["needs_token"] = True
@@ -591,6 +603,8 @@ class Job:
                        # what it asks for beyond drawing its screens, in plain words (the review lists them
                        # before "I trust" can be ticked), and what is new in an update
                        abilities=abilities.words(self.manifest.get("abilities")), new_abilities=self.new_abilities)
+            if hardware := abilities.review(self.manifest.get("abilities"), hardware_on):
+                out["hardware"] = hardware   # experimental; off on this Matrix; the second tick for raw access
         return out
 
 
@@ -827,8 +841,9 @@ def drop(token: str) -> None:
         shutil.rmtree(staging() / token, ignore_errors=True)
 
 
-def install(token: str, modules: dict) -> dict:
-    """Keep a module that's been tried out: it goes in data/modules/<id> and into ``modules``."""
+def install(token: str, modules: dict, raw_access: bool = False, by: str | None = None) -> dict:
+    """Keep a module that's been tried out: it goes in data/modules/<id> and into ``modules``. ``raw_access``: the
+    owner ticked the second tick (needed when it asks to talk to devices directly); ``by``: who did (recorded)."""
     from bongo.sandbox import remote
 
     with _lock:
@@ -842,6 +857,10 @@ def install(token: str, modules: dict) -> dict:
         have = state["modules"].get(module_id, {})
         if module_id in modules and not is_imported(modules[module_id]):
             raise ImportProblem(f"the Matrix already has a module called {module_id}")
+        from bongo import abilities
+        raw = abilities.raw_asked(job.manifest.get("abilities"))
+        if raw and raw_access is not True:             # the second tick, every time a version asking for raw access is installed
+            raise ImportProblem(abilities.raw_refusal(job.manifest.get("abilities")))
         job.state = "installing"                       # claimed, under the lock: a second press can't move it in again
         target = folder() / module_id
         old = target.with_name(f".{module_id}-old")
@@ -865,6 +884,9 @@ def install(token: str, modules: dict) -> dict:
             info.pop("id")
             info.pop("update", None)
             info.pop("sign_in", None)                  # (a token that works again)
+            info.pop("hardware_agreed", None)
+            if raw:                                    # the second tick, recorded: when, by whom, and for which devices
+                info["hardware_agreed"] = {"at": info["installed"], "by": by, "raw": raw}
             state["modules"][module_id] = info
             # its own settings: what was typed before is kept where this version still has the field. Before the
             # state is saved, so nothing of it runs with settings that aren't there yet

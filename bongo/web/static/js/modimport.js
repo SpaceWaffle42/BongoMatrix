@@ -4,6 +4,7 @@
 import { api, get, post } from './api.js';
 import { h, icon, toast, humanize } from './ui.js';
 import { S, onLeave, takeTheirs, dirtyCount, normalise } from './app.js';
+import { askItem, secondTick, reviewOffNote, givenText, inSentence } from './hardware.js';
 
 const STEPS = [['fetch', 'Fetching it'], ['check', 'Checking its files'], ['try', 'Trying each of its looks on a test screen']];
 const inFolder = (s) => (s.folder ? `/${s.folder}` : '');
@@ -277,19 +278,24 @@ export function importBox(done) {
     const trust = h('input', { type: 'checkbox', class: 'check', id: 'import-trust',
       'aria-describedby': [asks.length ? 'import-asks' : '', m.sites.length ? 'import-risk' : '', job.origin?.warnings?.length ? 'import-from' : ''].filter(Boolean).join(' ') || null });
     const install = h('button', { type: 'button', class: 'btn primary', disabled: true }, job.updating ? 'Update' : 'Install');
-    trust.onchange = () => { install.disabled = !trust.checked; };
+    // hardware (js/hardware.js): direct access needs a second tick under "I trust", always shown when it asks for any
+    const hwAsked = m.abilities?.hardware, hw = job.hardware;
+    const ready = () => trust.checked && (!raw || raw.ticked());
+    const raw = secondTick(hw, hwAsked, trust, () => { install.disabled = !ready(); });
+    trust.onchange = () => { raw?.sync(); install.disabled = !ready(); };
     install.onclick = async () => {
       install.disabled = true; saving = true;
       const updating = job.updating;
       try {
         const screens = job.styles.length > 0;
-        const res = await post('/api/addons/install', { token: job.token, trust: true, author: m.author, abilities: asks.map((a) => a.key) });
+        const res = await post('/api/addons/install', { token: job.token, trust: true, author: m.author, abilities: asks.map((a) => a.key),
+          ...(raw ? { raw_access: raw.ticked() } : {}) });
         if (mine !== run) return;
         if (queue) { queue.installed.push({ id: res.installed, name: res.name }); job = null; saving = false; next(); return; }
         job = null; run += 1; panel.hidden = true; button.setAttribute('aria-expanded', 'false');
         toast(updating ? `${res.name} updated` : screens ? `${res.name} installed. It's in Add a module now.` : `${res.name} installed. Its settings are under Modules.`, 'success');
         done(res.installed);
-      } catch (e) { toast(said(e.message), 'error', 8000); install.disabled = !trust.checked; }
+      } catch (e) { toast(said(e.message), 'error', 8000); install.disabled = !ready(); }
       finally { saving = false; }
     };
     const from = ['github', 'gitlab'].includes(job.origin?.kind)
@@ -308,9 +314,9 @@ export function importBox(done) {
           : "It's code that runs on your Matrix. It runs on its own, apart from the rest: it can't see your settings, linked calendars or other files, and it can only reach the sites listed above, never your home network.";
     const askList = asks.length ? h('div', { class: 'stack-s', id: 'import-asks' },
       h('strong', { class: 'small' }, 'It also asks to:'),
-      h('ul', { class: 'ask-list' }, asks.map((a) => h('li', null, h('span', { class: 'small' }, a.title),
+      h('ul', { class: 'ask-list' }, asks.map((a) => askItem(a, hwAsked) || h('li', null, h('span', { class: 'small' }, a.title),
         a.detail ? h('span', { class: 'tiny muted' }, a.detail) : null)))) : null;
-    body.replaceChildren(h('div', { class: 'import-review' },
+    body.replaceChildren(...[h('div', { class: 'import-review' },
       h('div', { class: 'min0' }, job.preview ? h('img', { class: 'import-preview', src: job.preview, alt: `${m.name} on a test screen` })
         : h('p', { class: 'import-preview no-screen small muted flush' }, 'No screen of its own'),
       h('p', { class: 'tiny muted flush' }, job.preview ? 'Drawn on this Matrix just now, on a test screen.' : 'It works in the background: there is nothing to draw.')),
@@ -327,12 +333,14 @@ export function importBox(done) {
       askList,
       ...(job.new_abilities?.length ? [h('p', { class: 'error-box' }, `New in this version, it asks to: ${job.new_abilities.map((a) => a.title.charAt(0).toLowerCase() + a.title.slice(1)).join('; ')}.`)] : []),
       h('div', { class: 'note' }, icon('info'), h('div', null, apart)),
+      reviewOffNote(hw, hwAsked),
       ...(m.sites.length ? [h('p', { class: 'small flush', id: 'import-risk' }, h('strong', null, 'Shared-service risk: '),
         "if a module lists a big service that many websites share, it may also reach those other websites. The Matrix can't tell them apart.")] : []),
       warned ? sourceWarning(`From ${job.origin.url}${job.origin.folder ? ` (its ${job.origin.folder} folder)` : ''}`, warned, 'import-from') : null,
       h('label', { class: 'row gap-s', for: 'import-trust', style: 'align-items:flex-start' }, trust,
         h('span', { class: 'small' }, `I trust ${m.author}${warned ? ' and where it comes from' : ''}${m.sites.length ? ' and accept the shared-service risk' : ''}. It's their code that will run${asks.length ? ', and it may do what is listed above' : ''}.`)),
-      h('div', { class: 'row end gap-s wrap' }, skip, install));
+      raw?.el,
+      h('div', { class: 'row end gap-s wrap' }, skip, install)].filter(Boolean));   // (replaceChildren would show a null as "null")
     title.focus();
   }
 
@@ -382,14 +390,20 @@ export function importBox(done) {
  *  ``changed(list)`` takes the new /api/addons answer. */
 export function importedMore(m, info, changed, onUpdate) {
   const uses = [...(S.config.playlist || []), ...(S.config.overlays || [])].filter((e) => e.module === m.id).length;
-  const meta = h('span', { class: 'muted tiny', style: 'overflow-wrap:anywhere' }, `${info.version} · by ${info.author}${info.source ? ` · from ${sourceText(info.source)}` : ''}${info.source?.private ? ' · with an access token' : ''}`,
+  const given = info.hardware?.given || [];   // the pins and addresses given to its hardware (Settings > Device > Hardware)
+  const meta = h('span', { class: 'muted tiny', style: 'overflow-wrap:anywhere' }, `${info.version} · by ${info.author}${info.source ? ` · from ${sourceText(info.source)}` : ''}${info.source?.private ? ' · with an access token' : ''}${given.length ? ` · uses ${givenText(given, true)}` : ''}`,
     info.only_listed ? null : h('span', { class: 'tag amber' }, 'Any site'));
   const asks = info.abilities || [];   // what it was allowed at import, beyond drawing its screens
   const said = info.background ? h('span', { class: 'tiny row gap-s module-status', role: 'status', hidden: true }) : null;   // its background task's own words
   if (said) paintStatus(said, (S.config.modules_off || []).includes(m.id) ? null : info.status);
   const box = h('details', { class: 'item-more', 'data-key': `addon:${m.id}` }, h('summary', null, asks.length ? 'What it can do, and removing it' : 'Sites, and removing it'));
   const can = asks.length ? h('div', { class: 'stack-s' }, h('span', { class: 'small' }, 'You let it:'),
-    h('ul', { class: 'ask-list' }, asks.map((a) => h('li', null, h('span', { class: 'small' }, a.title), a.detail ? h('span', { class: 'tiny muted' }, a.detail) : null)))) : null;
+    h('ul', { class: 'ask-list' }, asks.map((a) => h('li', null, h('span', { class: 'small' }, a.title), a.detail ? h('span', { class: 'tiny muted' }, a.detail) : null,
+      a.raw ? h('span', { class: 'tiny muted' }, 'Direct access, experimental') : null)))) : null;
+  const i2cGiven = given.filter((a) => 'address' in a);
+  const frees = given.length ? h('p', { class: 'tiny muted flush' }, `Removing it frees ${givenText(given)}.`,
+    i2cGiven.length ? ` Any changes it made to ${i2cGiven.map((a) => `the ${inSentence(a.label)}`).join(' or ')} stay on the chip.` : '') : null;
+  const hwOff = info.hardware && !info.hardware.on ? h('p', { class: 'tiny warn flush' }, 'Hardware is off on this Matrix: it runs without it.') : null;
   const sitesLine = h('p', { class: 'small flush', style: 'overflow-wrap:anywhere' }, info.sites.length ? `Can reach: ${info.sites.join(', ')}` : 'Reaches no sites: it works without the internet.');
   const only = h('input', { type: 'checkbox', class: 'check', id: `only-${m.id}`, 'data-key': `only:${m.id}`, checked: info.only_listed });
   const ask = h('div', { class: 'stack-s', hidden: true });
@@ -440,14 +454,14 @@ export function importedMore(m, info, changed, onUpdate) {
       h('span', { class: 'small' }, 'Only allow the sites it lists', h('span', { class: 'tiny muted', style: 'display:block' },
         info.only_listed ? (asks.some((a) => a.key === 'home_address') ? 'On: it can reach nothing else, and of your home network only the one device named in its settings.'
           : 'On: it can reach nothing else, and never your home network.') : 'Off: it can reach any site, and your home network.'))) : null,
-    ask, blocked, h('div', { class: 'row gap-s wrap' }, remove, confirmRemove)));
+    ask, blocked, frees, h('div', { class: 'row gap-s wrap' }, remove, confirmRemove)));
   const upd = info.update ? h('button', { type: 'button', class: 'btn small-btn', style: 'align-self:flex-start', onclick: () => onUpdate(m.id, m.name, { source: info.source }) },
     `Update to ${info.update.version}`) : null;
   // its private GitLab project no longer accepts the token kept for it: updates can't be looked for until a new one
   const signIn = info.sign_in ? h('div', { class: 'row gap-s wrap', style: 'align-items:center' },
     h('span', { class: 'tiny warn' }, 'Needs sign-in: its GitLab project no longer accepts the access token kept for it, so updates can\'t be checked.'),
     h('button', { type: 'button', class: 'btn small-btn', onclick: () => onUpdate(m.id, m.name, { token: true, source: info.source }) }, 'Add a new token')) : null;
-  return [meta, said, upd, signIn, box];
+  return [meta, hwOff, said, upd, signIn, box];
 }
 
 /** A module's status line on its row: the square dot (green: fine; amber: something to look at) and its own words. */
