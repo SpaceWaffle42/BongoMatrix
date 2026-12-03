@@ -54,7 +54,8 @@ MAX_LABEL, MAX_NOTE, MAX_TEXT, LONGEST_TEXT, MAX_STATUS = 30, 400, 100, 200, 80
 HARDWARE_API = 3
 READINGS = ("temperature", "humidity", "pressure", "light")   # the known kinds of reading
 READING_WORDS = {"temperature": "temperature", "humidity": "humidity", "pressure": "air pressure", "light": "light level"}
-MOST_DEVICES = 4                    # of each: buttons, "gpio_in" inputs, "i2c" devices
+MOST_DEVICES = 4                    # buttons; and "gpio_in" inputs and "i2c" devices together (MOST_RAW)
+MOST_RAW = 4                        # "gpio_in" + "i2c" together: direct access (hardware-scoping.md, section 6)
 MOST_ADDRESSES = 8                  # addresses an I2C device may be at (the owner picks one)
 PULLS, EDGES = ("up", "down", "none"), ("both", "rising", "falling")
 HW = "hardware."                    # the assignment fields' names: "hardware.door" (never a name a module can give a field)
@@ -210,6 +211,8 @@ def _hardware(asked, api, background: bool) -> dict:
                     raise Problem(f'"hardware": {tidy["name"]}: {address} is listed twice')
                 found.append(address)
             tidy["addresses"] = found
+    if sum(len(out.get(key, ())) for key in RAW) > MOST_RAW:
+        raise Problem(f'"hardware": at most {MOST_RAW} inputs and I2C devices together ("gpio_in" and "i2c")')
     if any(key in out for key in RAW) and not background:
         raise Problem('"abilities": "gpio_in" and "i2c" need "background": true (raw access is for the background task only)')
     return out

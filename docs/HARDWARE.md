@@ -1,10 +1,9 @@
-# Extra hardware for modules (draft, experimental)
+# Extra hardware for modules (experimental)
 
-> **Draft, for the hardware build (design: hardware-scoping.md, step 5).** Nothing here has been tested on a real
-> Pi with a sensor or a button wired up. Everything it describes is built: the hardware helper, the readers and
-> `bongo hardware selftest` (step 7), the drivers and buttons (step 8), and direct access to inputs (step 9a) and to
-> I2C devices (step 9b), all checked only on the fake bus and chip. The worked examples (room temperature; an SCD40
-> CO2 sensor) come in step 10, in MODULES.md.
+> **Experimental, untested on real hardware.** Nobody has yet used this on a real Pi with a sensor or a button wired
+> up. Everything here is checked only by the tests, on a fake I2C bus and a fake GPIO chip. The tests that run the
+> real jail need root, so CI skips them; they are run by hand as root before a release. Two worked examples (a room
+> thermometer with a button; an SCD40 CO2 sensor) are in MODULES.md, "Hardware (experimental)".
 
 ## What it is
 
@@ -14,11 +13,11 @@ nothing with them: a part you wire up does nothing until a module uses it.
 - It is **off by default**: Settings > Device > Hardware, labelled "Experimental, untested on real hardware". Off,
   nothing runs: no helper, no device reader, nothing scanned.
 - A module asks for hardware in its `bongo-module.json` under `"abilities": {"hardware": ...}`, with `"api": 3`
-  (see MODULES.md, "An older Matrix"). An older Matrix refuses it at the import review.
+  (see MODULES.md, "Hardware (experimental)" and "An older Matrix"). An older Matrix refuses it at the import review.
 - **Known kinds**: readings (temperature, humidity, pressure, light) from sensors the owner sets up once and shares,
-  and buttons (short presses), each button given to one module.
-- **Direct access** (experimental): `gpio_in` (a switch's edges) and `i2c` (one device, at the addresses you list).
-  It needs `"background": true`, and the owner must tick a **second tick** at import ("Let it talk to these devices
+  and buttons (short presses), each button given to one module. See "Readings and buttons" below.
+- **Direct access** (experimental): `gpio_in` (a switch's edges) and `i2c` (one device, at the addresses you list),
+  up to 4 inputs and I2C devices together. It needs `"background": true`, and the owner must tick a **second tick** at import ("Let it talk to these devices
   directly"). Each pin and address belongs to one module. A module never sees a bus, an address or a pin: only its
   own names ("co2", "door"). The owner gives each one a pin or an address in the module's card.
 
@@ -28,13 +27,17 @@ nothing with them: a part you wire up does nothing until a module uses it.
 - A series resistor of about 1 kΩ on input lines. Short wires, kept away from the panel's ribbon cable.
 - Power off while wiring. Expect read glitches when a shared supply dips.
 - Never PWM, tones, NeoPixels, 5 V logic, software I2C or `pigpio`. There is no GPIO output at all.
-- On the Adafruit HAT and Bonnet, only **GPIO 19 (header pin 35) and GPIO 25 (header pin 22)** are free inputs;
-  GPIO 7-11 are to be offered too once the Matrix checks that SPI is off (step 7: not yet). Every other pin belongs
-  to the panel, the GPIO4-GPIO18 jumper, the HAT's ID chip, I2C or the UART. Another panel wiring gets no GPIO at
-  all; I2C still works.
+- On the Adafruit HAT and Bonnet, **GPIO 19 (header pin 35) and GPIO 25 (header pin 22)** are free inputs, and so
+  are GPIO 7-11 (header pins 26, 24, 21, 19 and 23) while SPI is off. The Matrix checks that each time the hardware
+  helper starts. Every other pin belongs to the panel, the GPIO4-GPIO18 jumper, the HAT's ID chip, I2C or the UART.
+  Another panel wiring, or more than one parallel chain, gets no GPIO at all; I2C still works. The Hardware box
+  lists the free pins.
+- **A button goes between its pin and ground.** The pin is pulled up, and a press is the falling edge.
 - I2C is bus 1 (SDA header pin 3, SCL pin 5) at the Pi's default 100 kHz. 0x68 is the HAT's clock, and 0x00-0x07
   and 0x78-0x7F are reserved by the I2C standard: none of them is ever offered. The owner switches I2C on with
-  `sudo raspi-config` (Interface Options, I2C).
+  `sudo raspi-config` (Interface Options, I2C), then restarts the Matrix.
+- "Look for I2C devices" in the Hardware box doesn't probe 0x30-0x37 or 0x50-0x5F, so a device there isn't listed. A
+  module that asks for one can still be given it.
 
 ## Things to know as an author
 
@@ -45,7 +48,7 @@ nothing with them: a part you wire up does nothing until a module uses it.
   share one process. Other modules' screens are never affected.
 - **Limits** (v1, tuned later from real reports): 32-byte writes, 64-byte reads, 5 transactions a second, one
   request at a time, 10 % of bus time over 10 s (25 % for all modules together). A module that keeps wedging the
-  bus loses direct access for 30 minutes, inputs included, and its card says so.
+  bus loses direct access for 30 minutes, inputs included, and its card says so. Details under "I2C devices".
 - **Risky addresses** are allowed with a warning the owner sees: EEPROMs at 0x50-0x57 ("It can overwrite the data
   stored on this chip") and 0x36, 0x6A and 0x6B, which are often power or charging chips. They are never suggested
   as defaults. Say in your description why you need one.
@@ -55,10 +58,40 @@ nothing with them: a part you wire up does nothing until a module uses it.
 - **Previews.** The import's try-out gets sample readings (21.5 °C, 45 %, 1013 hPa, 300 lx) and no direct access
   (`HardwareError("not on a preview")`). A dashboard preview of an installed module shares its live process, so it
   may show what your background task really read.
-- **Hardware off.** Your module still installs and runs; its direct access gets `HardwareError("hardware is off")`.
-  Switching Hardware on or off restarts your module's process (your background task's `stop`, then `start` again).
+- **Hardware off.** Your module still installs and runs. Its card says "Hardware is off on this Matrix", its
+  readings are None, no presses come, and direct access gets `HardwareError("hardware is off")`. Switching Hardware
+  on or off restarts the process of a module with direct access (your background task's `stop`, then `start` again).
 
-## Inputs (`gpio_in`, step 9a)
+## Readings and buttons (known kinds)
+
+```python
+r = self.ctx.reading("temperature", max_age=300)   # in a screen: a Reading, or None
+r = self.reading("humidity", max_age=300)          # in a background task: the same
+
+class Big(Style):
+    def press(self, name):                         # a short press of a real button, while this screen is on the panel
+        if name == "swap":
+            self.humidity_first = not self.humidity_first
+```
+
+- `reading(kind, max_age=None)` gives the latest `Reading(value, unit, at, ok)` for "temperature" (°C), "humidity"
+  (%), "pressure" (hPa) or "light" (lx). `at` is when it was read (a timestamp, as `time.time()`). If the last read
+  failed, `ok` is False and `value` is None. It gives None when your manifest doesn't ask for that kind, Hardware is
+  off, no sensor of that kind is set up, or it was read more than `max_age` seconds ago.
+- The shared sensors are read every 10 seconds. The owner sets each one up once in the Hardware box ("Look for I2C
+  devices", then "Set up as a sensor"), and every module that asks for its kind reads it. With two of a kind, your
+  card lets the owner pick one (none picked: the first).
+- The drivers: SHT3x (0x44, 0x45), SHT4x (0x44-0x46), AHT20 (0x38), BME280 (0x76, 0x77; pressure too) and BH1750
+  (light, only at 0x23: its ADDR pin low). Each is marked "unverified" until real reports come in. A read whose
+  check fails (a CRC, a chip id) or whose value is impossible (a humidity over 100 %) counts as a failed read
+  ("the sensor's answer didn't check out"). New drivers come only by pull request to the Matrix itself.
+- **Buttons**: short presses only, each button given to one module and debounced by the Matrix. A press goes to
+  `Style.press(name)` while one of your screens is on the panel, otherwise to your background task's `press(name)`
+  just before its next tick. A module without a background task gets no press while none of its screens is on.
+  Previews never get presses. The owner can try a button with "Test the button" in your card.
+- `python -m bongo preview my_module --reading temperature=19.5` previews with other values (the rest stay samples).
+
+## Inputs (`gpio_in`)
 
 From your background task (`start`, `tick`, `press`, `settings_changed`), by the name in your `bongo-module.json`:
 
@@ -85,14 +118,16 @@ class Door(Background):
   `HardwareError("only from a background task")` (`stop` may make one I2C call: see below). That is a guard-rail,
   not a wall: it lives in your own process, so code could get round it. What is enforced is the Matrix's side: only
   what the owner gave, the limits above, 1 s a call.
-- A name that isn't one your `bongo-module.json` could list (lower case, up to 32 characters) gets "refused".
+- A name your `bongo-module.json` doesn't list, or one the owner hasn't agreed to, gets "refused".
 - `error.reason` is a short key: "refused" (not given, or not agreed to), "busy", "timed out", "unavailable", "off",
-  "too fast", "too noisy", "paused", "one at a time", "preview" or "screen".
+  "too fast", "too noisy", "paused", "one at a time", "preview" or "screen". `str(error)` is the words, fit for your
+  status line ("the bus is busy", "hardware unavailable", "too many requests"...).
 
-## I2C devices (`i2c`, step 9b): experimental
+## I2C devices (`i2c`): experimental
 
 Raw I2C is **experimental, untested on real hardware**, and the owner is told so at the second tick, in the Hardware
-box and in your card. From your background task, by the name in your `bongo-module.json`:
+box and in your card. From your background task, by the name in your `bongo-module.json` (MODULES.md has a whole
+module for an SCD40):
 
 ```python
 from bongo.module import Background, HardwareError   # HardwareError is an OSError
@@ -101,12 +136,13 @@ class Air(Background):
     every = 5
 
     def start(self):
-        self.co2 = self.hw.i2c("co2")                 # the address the owner chose; nothing is asked yet
-        self.co2.write(bytes([0x21, 0xB1]))           # one transaction: write
+        self.co2 = self.hw.i2c("co2")                 # the address the owner chose; nothing is sent yet
+        self.co2.write(bytes([0x21, 0xB1]))           # one transaction: a write
 
     def tick(self, now):
         try:
-            data = self.co2.write_read(bytes([0xEC, 0x05]), 9)   # write, then read 9 bytes, as one transaction
+            self.co2.write(bytes([0xEC, 0x05]))       # a command...
+            data = self.co2.read(9)                   # ...and its answer, as a second transaction
         except HardwareError as error:                # refused, busy, timed out, no answer, unavailable...
             return self.report(f"CO2 sensor: {error}", ok=False)
 
@@ -122,13 +158,17 @@ class Air(Background):
   `.read` and `.write_read` return exactly `n` bytes.
 - Each call is **one transaction** of plain 7-bit messages to your device's own address, built by the Matrix: no
   10-bit addressing, no general call, no other address, no other bus. `write_read` is a write then a read with a
-  repeated start, the usual way to ask a chip for a register or a command's answer.
+  repeated start, the usual way to ask a chip for a register. A chip that needs time between the command and the
+  read (an SCD40 needs 1 ms) takes a `write`, then a `read`.
 - The Matrix refuses 0x00-0x07, 0x78-0x7F, 0x68 (the HAT's clock) and any address a kernel driver owns ("UU"),
   whatever your manifest lists.
 - **Limits**: 5 transactions a second ("too many requests"), one at a time, **1 s** a call ("timed out"), 10 % of
   the bus's time over 10 s ("too many requests") and 25 % for all modules together, the shared sensors' readings
   included ("the bus is busy"). The shared sensors always go first: while they are being read, your call waits for
   them, within its 1 s. The box and your card say "waiting its turn" while your requests are turned away to share.
+- The 10 % and the 25 % are checked before each call, not reserved for it, so a call that runs long can take a module
+  past its share. A device whose every call takes nearly the whole 1 s could get about 18 % of the bus. Keep your
+  transactions short.
 - "no answer": nothing acknowledged at the address (unplugged, the wrong address, or a chip that is busy measuring
   and doesn't answer until it is done: read your datasheet's timings and wait in a later tick, not in a loop).
 - **A device that keeps the bus busy**: a call that times out holds the bus for everyone, and the Matrix may stop
@@ -142,11 +182,20 @@ class Air(Background):
   aren't read from `stop`. Like the rest of the background-only check, that is a guard-rail in your own process: the
   Matrix's side (only your device, the limits, 1 s a call) is what is enforced. `stop` isn't called after a crash or a
   hang, and when Hardware is switched off the bus is already gone (that call gets "hardware unavailable"), so don't
-  rely on it: send your "start" again in `start` and handle the answer you get.
+  rely on it: in `start`, bring the chip to a known state before you start it again.
 - In the box, your device shows "answering" or "not answering" after your last request.
 - Previews never talk to the bus: `HardwareError("not on a preview")`. A dashboard preview of an installed module
   shares its live process, so it may draw what your background task really read.
 - `error.reason` adds "no answer", "too big" and "stop" to the keys above.
+
+## Trying it without hardware
+
+The fake bus is the only test rig. Describe one in a JSON file (the format is at the top of
+`bongo/hardware/fake.py`: a register map or fixed replies per address), then:
+
+- `python -m bongo hardware selftest --fake fake.json` shows what the Matrix makes of it, with Hardware switched on
+  in the config;
+- `BONGO_HARDWARE_FAKE=fake.json` makes the display use it in place of the real bus and pins.
 
 ## Flicker: nobody has measured it
 
@@ -154,6 +203,8 @@ The effect of extra hardware on the panel has not been measured. If you are the 
 
 1. Watch the panel for shimmer, uneven brightness, or a stutter every second or on a button press.
 2. Switch Hardware off in Settings > Device and compare.
-3. Run `bongo hardware selftest` (once it exists) for a report: the pin rules, I2C, the devices found, read timings
-   while the panel plays, and the helper's CPU and memory.
+3. Run `bongo hardware selftest` for a report: the pin rules, I2C, the devices found, read timings while the panel
+   plays, and the helper's CPU and memory. On a Matrix, run it with the display playing:
+   `sudo ./venv/bin/python -m bongo hardware selftest` in `/home/admin/matrix` (with Docker:
+   `sudo docker compose exec matrix python -m bongo hardware selftest`).
 4. Send that report with **Logs > Download logs** to the project's GitHub issues, with a note of what you wired.

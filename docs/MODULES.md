@@ -757,7 +757,7 @@ doesn't know. State `"api": 2` when you use anything in this section.
 Module API 3 adds the `"hardware"` ability (experimental, untested on real hardware, and off on a Matrix until
 its owner switches Settings > Device > Hardware on). A module that asks for it states `"api": 3`, so a Matrix
 whose API is 2 refuses it at the import with that reason. A module made for API 2 needs no change: it imports
-and updates on an API 3 Matrix as before.
+and updates on an API 3 Matrix as before. See "Hardware (experimental)" below.
 
 ### A whole one, small
 
@@ -842,3 +842,240 @@ MODULE = Module(id="garage_door", name="Garage Door", styles={"door": Door}, bac
 
 The tests' own example is `tests/fixtures/addons/echo_bridge` (with `tests/test_module_abilities.py`, which
 plays the device it talks to).
+
+## Hardware (experimental)
+
+Module API 3 lets an imported module use sensors, buttons and other devices wired to the Matrix's Pi. It is
+**experimental and untested on real hardware**, and off on every Matrix until its owner switches on Settings >
+Device > Hardware. Bongo itself does nothing with the parts: a sensor or a button does nothing until a module uses
+it. [HARDWARE.md](HARDWARE.md) is the whole guide (wiring, every limit and error, previews, flicker); this section
+shows what a module asks for, and two worked examples. Neither example ships with the Matrix.
+
+```json
+{
+  "api": 3,
+  "abilities": {
+    "background": true,
+    "hardware": {
+      "readings": ["temperature", "humidity"],
+      "buttons": [{"name": "swap", "label": "Swap button"}],
+      "gpio_in": [{"name": "door", "label": "Door switch", "pull": "up", "edges": "both"}],
+      "i2c": [{"name": "co2", "label": "CO2 sensor (SCD40)", "addresses": ["0x62"]}]
+    }
+  }
+}
+```
+
+- `readings`: any of "temperature", "humidity", "pressure" and "light". They come from sensors the owner sets up
+  once and shares: your code reads them with `self.ctx.reading(kind)` in a screen, or `self.reading(kind)` in a
+  background task.
+- `buttons`: up to 4, short presses only, each given to your module alone. A press goes to `Style.press(name)`, or
+  to `Background.press(name)` while none of your screens is on.
+- `gpio_in` (an input's edges) and `i2c` (one device, at one of up to 8 addresses you list, each written like
+  `"0x62"`) are **direct access**: up to 4 together, `"background": true` required, and only from the background task
+  (`self.hw`). The owner agrees to them with a second tick at import. `pull` is "up" (left out), "down" or "none";
+  `edges` is "both" (left out), "rising" or "falling".
+- A `name` is lower-case letters, digits and `_`, starting with a letter, up to 24 characters, each name once across
+  `buttons`, `gpio_in` and `i2c`. A `label` is up to 30 characters, and the owner sees it at the review and on your
+  card.
+- Your code knows each one only by its name. The owner gives it a pin or an address in your card, and each pin and
+  address belongs to one module at a time.
+- The review says it in plain words ("Read this room's temperature and humidity", "Use a button you connect",
+  "Talk directly to one device on this Matrix's I2C bus: CO2 sensor (SCD40)"). An update asks again when it adds a
+  reading, a button, an input, a device or an address, or changes a label, a `pull` or `edges`.
+
+### A room thermometer with a button
+
+`bongo-module.json`:
+
+```json
+{
+  "id": "room_temperature",
+  "name": "Room Temperature",
+  "version": "1.0.0",
+  "author": "sam-k",
+  "description": "This room's temperature and humidity, from a sensor on the Matrix. A button swaps them.",
+  "network": [],
+  "api": 3,
+  "abilities": {
+    "hardware": {
+      "readings": ["temperature", "humidity"],
+      "buttons": [{"name": "swap", "label": "Swap button"}]
+    }
+  }
+}
+```
+
+`__init__.py`:
+
+```python
+"""Room Temperature: this room's temperature and humidity, from a sensor on the Matrix. A button swaps them."""
+import bongo.module
+if getattr(bongo.module, "API", 1) < 3:
+    raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
+from bongo.module import Module, Style
+
+AMBER, GREY = (255, 181, 71), (140, 140, 140)
+
+
+def shown(reading, form):
+    if reading is None:               # no sensor of that kind, Hardware off, or not read for 5 minutes
+        return "--"
+    if not reading.ok:                # the last read failed: value is None
+        return "?"
+    return form.format(reading.value)
+
+
+class Big(Style):
+    fps = 2
+
+    def setup(self):
+        self.humidity_first = False
+        self.big, self.small = self.ctx.fonts("7x13B"), self.ctx.fonts("5x7")
+
+    def press(self, name):            # a short press of its real button, while this screen is on the panel
+        if name == "swap":
+            self.humidity_first = not self.humidity_first
+
+    def render(self, now):
+        img = self.ctx.canvas()
+        lines = [shown(self.ctx.reading("temperature", max_age=300), "{:.1f}°C"),
+                 shown(self.ctx.reading("humidity", max_age=300), "{:.0f}%")]
+        if self.humidity_first:
+            lines.reverse()
+        self.big.draw(img, 2, 14, lines[0], AMBER)
+        self.small.draw(img, 2, 26, lines[1], GREY)
+        return img
+
+
+MODULE = Module(id="room_temperature", name="Room Temperature", styles={"big": Big},
+                description="This room's temperature and humidity, from a sensor on the Matrix. A button swaps them.")
+```
+
+- It needs no background task and no second tick. The review asks "Read this room's temperature and humidity" and
+  "Use a button you connect". The owner sets a sensor up in Settings > Device > Hardware (an SHT3x, SHT4x, AHT20 or
+  BME280 gives both) and picks the button's pin in the module's card.
+- Readings are fresh every 10 seconds. `max_age=300` shows "--" rather than a value older than 5 minutes.
+- The button is wired between its pin and ground. With no background task, a press while another screen is on is
+  dropped.
+- The import's try-out and the dashboard's previews read the samples (21.5 °C, 45 %) and never get a press. To try
+  other values: `python -m bongo preview room_temperature --reading temperature=30 --reading humidity=80`.
+
+### A CO2 sensor (SCD40) over direct I2C
+
+`bongo-module.json`:
+
+```json
+{
+  "id": "air_quality",
+  "name": "Air Quality",
+  "version": "1.0.0",
+  "author": "sam-k",
+  "description": "CO2 from an SCD40 sensor wired to the Matrix's I2C bus.",
+  "network": [],
+  "api": 3,
+  "abilities": {
+    "background": true,
+    "hardware": {"i2c": [{"name": "co2", "label": "CO2 sensor (SCD40)", "addresses": ["0x62"]}]}
+  }
+}
+```
+
+`__init__.py`:
+
+```python
+"""Air Quality: CO2 from an SCD40 on the Matrix's I2C bus (direct access: experimental)."""
+import time
+
+import bongo.module
+if getattr(bongo.module, "API", 1) < 3:
+    raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
+from bongo.module import Background, HardwareError, Module, Style
+
+START, READ, STOP = b"\x21\xb1", b"\xec\x05", b"\x3f\x86"   # the SCD40's commands, from its datasheet
+SEEN = {"co2": None}                               # filled by the background task, drawn by the screen
+
+
+def crc8(data):                                    # the SCD40's CRC-8: polynomial 0x31, starting at 0xFF
+    crc = 0xFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x31) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+class Air(Background):
+    every = 5                                      # the SCD40 has a new reading every 5 seconds
+
+    def start(self):
+        self.co2 = self.hw.i2c("co2")              # the address the owner chose; nothing is sent yet
+        try:
+            self.co2.write(STOP)                   # in case it is still measuring (stop isn't called after a crash)
+        except HardwareError:
+            pass                                   # (whatever it says, start it next)
+        time.sleep(0.5)                            # it takes no command for 500 ms after a stop
+        try:
+            self.co2.write(START)                  # a new reading every 5 seconds from now
+        except HardwareError as error:
+            self.report(f"CO2 sensor: {error}", ok=False)
+
+    def tick(self, now):
+        try:
+            self.co2.write(READ)                   # "read_measurement": "no answer" here means it isn't there
+        except HardwareError as error:
+            return self.report(f"CO2 sensor: {error}", ok=False)
+        time.sleep(0.002)                          # its answer can be read 1 ms later
+        try:
+            data = self.co2.read(9)                # CO2, temperature, humidity: 2 bytes and a CRC each
+        except HardwareError as error:
+            if error.reason != "no answer":
+                return self.report(f"CO2 sensor: {error}", ok=False)
+            if SEEN["co2"] is None:                # no new reading yet: keep the last one
+                self.report("CO2 sensor: waiting for its first reading")
+            return
+        if any(crc8(data[k:k + 2]) != data[k + 2] for k in (0, 3, 6)):
+            return self.report("CO2 sensor: its answer didn't check out", ok=False)
+        SEEN["co2"] = int.from_bytes(data[0:2], "big")
+        self.report(f"CO2 {SEEN['co2']} ppm")
+
+    def stop(self):
+        try:
+            self.co2.write(STOP)                   # the one I2C call allowed from stop: stop measuring
+        except HardwareError:
+            pass                                   # (Hardware switched off: the bus has gone already)
+
+
+class Show(Style):
+    fps = 1
+
+    def render(self, now):
+        img = self.ctx.canvas()
+        co2 = SEEN["co2"]
+        colour = (120, 220, 120) if co2 is None or co2 < 1000 else (255, 181, 71) if co2 < 1600 else (255, 80, 60)
+        self.ctx.fonts("7x13B").draw(img, 2, 14, "----" if co2 is None else str(co2), colour)
+        self.ctx.fonts("5x7").draw(img, 2, 26, "CO2 ppm", (140, 140, 140))
+        return img
+
+
+MODULE = Module(id="air_quality", name="Air Quality", styles={"show": Show}, background=Air,
+                description="CO2 from an SCD40 sensor wired to the Matrix's I2C bus.")
+```
+
+- The owner ticks "I trust" and the second tick ("Let it talk to these devices directly"), then picks 0x62 in the
+  module's card. Until an address is picked, every call gets "refused".
+- Every call is one transaction and may raise `HardwareError`, an `OSError`. `str(error)` is a few words fit for
+  your status line ("no answer", "the bus is busy", "timed out", "hardware is off"...), and `error.reason` is a short
+  key to test. HARDWARE.md lists them all.
+- Why `write`, then `read`, and not `write_read`: `write_read` reads straight after the command (a repeated start),
+  and the SCD40 needs 1 ms in between. Most register chips answer at once, and `write_read` suits them.
+- The SCD40 has a new reading every 5 seconds (the first 5 seconds after `START`). Asked before a new one is ready,
+  it doesn't answer the read (a NACK, its datasheet says), which your code sees as "no answer": a tick that comes a
+  little early keeps the last value. "no answer" to the command itself most likely means nothing is there. Each
+  reading is checked with its CRC.
+- Short waits are fine (2 ms here; `start` waits half a second once). Never wait in a loop for a chip: `start` and
+  the first tick share 5 seconds, and your own screen stays on its last frame while your task waits.
+- `stop` makes the one I2C call it may (`STOP`), so the sensor isn't left measuring. It isn't called after a crash,
+  and when Hardware is switched off the bus has gone first, which is why `start` stops the sensor before it starts it.
+- `start` and a tick make 2 transactions each, well within 5 a second. The screen draws only what the task last read:
+  on the import's try-out (no background task) it shows "----".
