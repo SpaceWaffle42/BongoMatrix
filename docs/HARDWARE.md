@@ -76,20 +76,22 @@ class Big(Style):
 
 - `reading(kind, max_age=None)` gives the latest `Reading(value, unit, at, ok)` for "temperature" (°C), "humidity"
   (%), "pressure" (hPa) or "light" (lx). `at` is when it was read (a timestamp, as `time.time()`). If the last read
-  failed, `ok` is False and `value` is None. It gives None when your manifest doesn't ask for that kind, Hardware is
+  failed, or the hardware helper is down (it restarts by itself), `ok` is False and `value` is None. It gives None when your manifest doesn't ask for that kind, Hardware is
   off, no sensor of that kind is set up, or it was read more than `max_age` seconds ago.
 - The shared sensors are read every 10 seconds. The owner sets each one up once in the Hardware box ("Look for I2C
   devices", then "Set up as a sensor"), and every module that asks for its kind reads it. With two of a kind, your
   card lets the owner pick one (none picked: the first).
 - The drivers: SHT3x (0x44, 0x45), SHT4x (0x44-0x46), AHT20 (0x38), BME280 (0x76, 0x77; pressure too) and BH1750
   (light, only at 0x23: its ADDR pin low). Each is marked "unverified" until real reports come in. A read whose
-  check fails (a CRC, a chip id) or whose value is impossible (a humidity over 100 %) counts as a failed read
+  check fails (a CRC, a chip id) or whose value is impossible (a temperature over 125 °C) counts as a failed read
   ("the sensor's answer didn't check out"). New drivers come only by pull request to the Matrix itself.
 - **Buttons**: short presses only, each button given to one module and debounced by the Matrix. A press goes to
   `Style.press(name)` while one of your screens is on the panel, otherwise to your background task's `press(name)`
   just before its next tick. A module without a background task gets no press while none of its screens is on.
   Previews never get presses. The owner can try a button with "Test the button" in your card.
 - `python -m bongo preview my_module --reading temperature=19.5` previews with other values (the rest stay samples).
+  A preview gives every kind, even one your manifest doesn't ask for (on a Matrix that one is None), so check that
+  your manifest lists each kind you read.
 
 ## Inputs (`gpio_in`)
 
@@ -137,7 +139,10 @@ class Air(Background):
 
     def start(self):
         self.co2 = self.hw.i2c("co2")                 # the address the owner chose; nothing is sent yet
-        self.co2.write(bytes([0x21, 0xB1]))           # one transaction: a write
+        try:
+            self.co2.write(bytes([0x21, 0xB1]))       # one transaction: a write
+        except HardwareError as error:                # never let start fail: Hardware off, no address picked...
+            self.report(f"CO2 sensor: {error}", ok=False)
 
     def tick(self, now):
         try:
@@ -145,6 +150,7 @@ class Air(Background):
             data = self.co2.read(9)                   # ...and its answer, as a second transaction
         except HardwareError as error:                # refused, busy, timed out, no answer, unavailable...
             return self.report(f"CO2 sensor: {error}", ok=False)
+        self.report(f"CO2 {int.from_bytes(data[0:2], 'big')} ppm")   # (MODULES.md checks its CRCs too)
 
     def stop(self):
         try:
@@ -153,6 +159,8 @@ class Air(Background):
             pass
 ```
 
+- Catch `HardwareError` in `start` too. A `start` that raises counts as a crash: your task is tried again only after
+  a wait (5 s, then 30 s, then 5 minutes), and Hardware off or no address picked yet would make it fail every time.
 - `self.hw.i2c(name)` gives a device with `.write(data)`, `.read(n)` and `.write_read(data, n)`. `data` is `bytes`
   (1 to **32**); `n` is 1 to **64**. Over that: "too big"; anything that isn't bytes or a whole number: "refused".
   `.read` and `.write_read` return exactly `n` bytes.
@@ -181,8 +189,9 @@ class Air(Background):
   left measuring, for one, refuses the next "start". A second call gets "one I2C call from stop, at most", and inputs
   aren't read from `stop`. Like the rest of the background-only check, that is a guard-rail in your own process: the
   Matrix's side (only your device, the limits, 1 s a call) is what is enforced. `stop` isn't called after a crash or a
-  hang, and when Hardware is switched off the bus is already gone (that call gets "hardware unavailable"), so don't
-  rely on it: in `start`, bring the chip to a known state before you start it again.
+  hang, and when Hardware is switched off the bus is already gone (that call gets "hardware unavailable"). On a
+  restart, an update or a reboot it gets through. Don't rely on it: in `start`, bring the chip to a known state
+  before you start it again.
 - In the box, your device shows "answering" or "not answering" after your last request.
 - Previews never talk to the bus: `HardwareError("not on a preview")`. A dashboard preview of an installed module
   shares its live process, so it may draw what your background task really read.
@@ -190,12 +199,28 @@ class Air(Background):
 
 ## Trying it without hardware
 
-The fake bus is the only test rig. Describe one in a JSON file (the format is at the top of
-`bongo/hardware/fake.py`: a register map or fixed replies per address), then:
+The fake bus and the fake GPIO chip are the only test rig. Describe them in a JSON file: the format is at the top of
+`bongo/hardware/fake.py` (a register map or fixed replies per address, and each pin's level). Its example has `#`
+notes, which JSON doesn't allow: leave them out. A sensor of a known kind must answer as its chip does (CRCs, a chip
+id), so make it with `fake.sensor(driver, temperature=..., humidity=..., pressure=..., light=...)`. In
+`/home/admin/matrix`:
 
-- `python -m bongo hardware selftest --fake fake.json` shows what the Matrix makes of it, with Hardware switched on
-  in the config;
-- `BONGO_HARDWARE_FAKE=fake.json` makes the display use it in place of the real bus and pins.
+```
+./venv/bin/python -c 'import json; from bongo.hardware import fake; json.dump({"i2c": {"0x44": fake.sensor("sht3x", temperature=19.5, humidity=60), "0x48": {"regs": {"0x00": 25}}}, "gpio": {"values": {"19": 0}}}, open("fake.json", "w"))'
+```
+
+That is an SHT3x at 0x44 reading 19.5 °C and 60 %, a register chip at 0x48 (register 0 holds 25) and GPIO 19 held
+low. Then:
+
+- `./venv/bin/python -m bongo hardware selftest --fake fake.json` shows what the Matrix makes of it (the helper, the
+  scan, read timings). With `--fake` it runs whatever the Hardware switch says, and never touches the real bus or
+  pins.
+- `BONGO_HARDWARE_FAKE=fake.json` makes the display use it in place of the real bus and pins, with Hardware switched
+  on in Settings > Device. Set the sensor up in the Hardware box as you would a real one. The log says when the fake
+  is in use. If the file can't be read or isn't a fake the Matrix understands, the helper doesn't start ("the fake
+  bus file couldn't be read"): it never falls back to the real bus.
+- A fake pin stays at the level the file gives it. Under the display nothing changes it, so no edges and no button
+  presses come; only the tests make edges (`FakeChip.inject`).
 
 ## Flicker: nobody has measured it
 
@@ -207,4 +232,5 @@ The effect of extra hardware on the panel has not been measured. If you are the 
    plays, and the helper's CPU and memory. On a Matrix, run it with the display playing:
    `sudo ./venv/bin/python -m bongo hardware selftest` in `/home/admin/matrix` (with Docker:
    `sudo docker compose exec matrix python -m bongo hardware selftest`).
-4. Send that report with **Logs > Download logs** to the project's GitHub issues, with a note of what you wired.
+4. The report is printed, not kept in the logs: copy what it prints and send it to the project's GitHub issues,
+   with the file from **Logs > Download logs** and a note of what you wired.

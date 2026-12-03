@@ -235,15 +235,17 @@ real hardware** (nobody has tried it with a real sensor or button yet), and it i
 * **Wiring:** on the Adafruit HAT or Bonnet the free pins are GPIO 19 (header pin 35) and GPIO 25 (pin 22), and
   GPIO 7–11 while SPI is off; the Hardware box lists them. Wire a **button between its pin and ground**: the pin is
   pulled up, and a press is when it falls. Sensors go on SDA (pin 3) and SCL (pin 5). A BH1750 light sensor must have
-  its **ADDR pin low (address 0x23)**. 0x68 is the HAT's clock and is never offered.
+  its **ADDR pin low (address 0x23)**. 0x68 is the HAT's clock and is never offered, nor are 0x00–0x07 and
+  0x78–0x7F (reserved by the I2C standard) or an address a kernel driver already has.
 * **Be careful:** 3.3 V only into a pin, never 5 V; at most 16 mA a pin; a resistor of about 1 kΩ in series on an
   input line; short wires, away from the panel's ribbon cable; power off while wiring. A module you let talk to a
   device directly can change its settings, and some changes can damage it for good: the import review says so.
 * **Flicker hasn't been measured.** If you wire something up, watch the panel for shimmer, uneven brightness or a
   stutter, and compare with Hardware switched off. Then, with the display playing, run the selftest
   (`sudo ./venv/bin/python -m bongo hardware selftest` in `/home/admin/matrix`; with Docker,
-  `sudo docker compose exec matrix python -m bongo hardware selftest`). Send its report, **Logs → Download logs**,
-  and a note of what you wired to the project's [GitHub issues](https://github.com/SpaceWaffle42/BongoMatrix/issues).
+  `sudo docker compose exec matrix python -m bongo hardware selftest`). Its report is printed, not kept in the logs:
+  copy it and send it, with the file from **Logs → Download logs** and a note of what you wired, to the project's
+  [GitHub issues](https://github.com/SpaceWaffle42/BongoMatrix/issues).
 
 To write a module that uses hardware, see [docs/HARDWARE.md](docs/HARDWARE.md) and "Hardware (experimental)" in
 [docs/MODULES.md](docs/MODULES.md).

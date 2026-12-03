@@ -921,7 +921,7 @@ AMBER, GREY = (255, 181, 71), (140, 140, 140)
 def shown(reading, form):
     if reading is None:               # no sensor of that kind, Hardware off, or not read for 5 minutes
         return "--"
-    if not reading.ok:                # the last read failed: value is None
+    if not reading.ok:                # the last read failed, or the helper is down: value is None
         return "?"
     return form.format(reading.value)
 
@@ -959,7 +959,8 @@ MODULE = Module(id="room_temperature", name="Room Temperature", styles={"big": B
 - The button is wired between its pin and ground. With no background task, a press while another screen is on is
   dropped.
 - The import's try-out and the dashboard's previews read the samples (21.5 °C, 45 %) and never get a press. To try
-  other values: `python -m bongo preview room_temperature --reading temperature=30 --reading humidity=80`.
+  other values: `python -m bongo preview room_temperature --reading temperature=30 --reading humidity=80`. A
+  preview gives every kind, even one the manifest doesn't ask for (a Matrix gives None for that one).
 
 ### A CO2 sensor (SCD40) over direct I2C
 
@@ -1076,6 +1077,7 @@ MODULE = Module(id="air_quality", name="Air Quality", styles={"show": Show}, bac
 - Short waits are fine (2 ms here; `start` waits half a second once). Never wait in a loop for a chip: `start` and
   the first tick share 5 seconds, and your own screen stays on its last frame while your task waits.
 - `stop` makes the one I2C call it may (`STOP`), so the sensor isn't left measuring. It isn't called after a crash,
-  and when Hardware is switched off the bus has gone first, which is why `start` stops the sensor before it starts it.
+  and when Hardware is switched off the bus has gone first (on a restart, an update or a reboot it gets through),
+  which is why `start` stops the sensor before it starts it.
 - `start` and a tick make 2 transactions each, well within 5 a second. The screen draws only what the task last read:
   on the import's try-out (no background task) it shows "----".
