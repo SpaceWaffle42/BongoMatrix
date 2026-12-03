@@ -4,10 +4,13 @@ here runs before the module's own code is loaded, and the module never sees the 
 It answers, over stdin/stdout (``wire.py``):
     {"op": "describe"}                                  -> the module's name, settings and styles
     {"op": "create", "style", "settings", "ctx"}        -> {"h": handle}
-    {"op": "render", "h", "now", "hand_over_at"}                -> {"finished": bool, "busy": bool} + the frame's RGB bytes
-    {"op": "tick", "now", "settings", "panel", "refused"}       -> {"every", "status", "commands"}: its background task
+    {"op": "render", "h", "now", "hand_over_at", "readings"?}   -> {"finished": bool, "busy": bool} + the frame's RGB bytes
+    {"op": "press", "h", "name"}                                -> one of its real buttons, on the panel now (Style.press)
+    {"op": "tick", "now", "settings", "panel", "refused", "readings"?, "presses"?}
+                                                                -> {"every", "status", "commands"}: its background task
     {"op": "close", "h"}  /  {"op": "bye"}
-(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.)
+(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.
+"readings": the known kinds it may read, ``Context.reading``; "presses": its buttons' presses while off the panel.)
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from zoneinfo import ZoneInfo
 from bongo.sandbox import wire
 
 MOST_SCREENS = 24   # style instances kept at once; the oldest goes when another starts
+MOST_PRESSES = 16   # presses passed to a background task at one tick
 
 
 def _plain(value):
@@ -148,7 +152,7 @@ def load(folder: str, module_id: str):
 
 
 def context(info: dict):
-    from bongo.module import Context
+    from bongo.module import Context, clean_readings
 
     global SETTINGS
     if isinstance(info.get("module_settings"), dict):
@@ -156,7 +160,7 @@ def context(info: dict):
     return Context(width=int(info.get("width", 64)), height=int(info.get("height", 32)),
                    tz=ZoneInfo(info["tz"]) if info.get("tz") else None, rng=random.Random(info.get("seed")),
                    home=info.get("home"), calendar=info.get("calendar"), preview=bool(info.get("preview")),
-                   module_settings=dict(SETTINGS))
+                   module_settings=dict(SETTINGS), readings=clean_readings(info.get("readings")))
 
 
 class _Task:
@@ -173,7 +177,7 @@ class _Task:
 
     def tick(self, msg: dict) -> dict:
         global SETTINGS
-        from bongo.module import Panel
+        from bongo.module import Panel, clean_readings
 
         if self.module.background is None:
             raise ValueError("MODULE has no background task")
@@ -190,8 +194,13 @@ class _Task:
             self.task.settings_changed()
         task, panel = self.task, self.panel
         panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
+        task._readings = clean_readings(msg.get("readings"))
         now = dt.datetime.fromisoformat(msg["now"])
+        presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
         try:
+            for name in presses[:MOST_PRESSES]:   # (its buttons, pressed while none of its screens was on the panel)
+                if isinstance(name, str):
+                    task.press(name)
             task.tick(now)
         finally:
             asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
@@ -244,6 +253,9 @@ def serve(module, stdin, out) -> None:
                     now = now.astimezone(zones[msg["h"]])
                 ends = msg.get("hand_over_at")
                 style.hand_over_at = float(ends) if isinstance(ends, (int, float)) and not isinstance(ends, bool) else None
+                if "readings" in msg:                # (the known kinds it may read now: Context.reading)
+                    from bongo.module import clean_readings
+                    style.ctx.readings = clean_readings(msg["readings"])
                 img = style.render(now)
                 if img.size != (style.ctx.width, style.ctx.height):
                     raise ValueError(f"render gave a {img.size[0]}x{img.size[1]} frame, not {style.ctx.width}x{style.ctx.height}")
@@ -259,6 +271,10 @@ def serve(module, stdin, out) -> None:
             elif op == "act":
                 if msg.get("name") in module.actions:
                     screens[msg["h"]].act(msg["name"])
+                stdout.send({"ok": True})
+            elif op == "press":                      # one of its real buttons (the Matrix sends only its own names)
+                if isinstance(msg.get("name"), str):
+                    screens[msg["h"]].press(msg["name"])
                 stdout.send({"ok": True})
             elif op == "tick":
                 stdout.send(task.tick(msg))

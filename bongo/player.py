@@ -135,6 +135,12 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
             except Exception:   # a broken button mustn't end the screen
                 log.exception("%s: the %r button failed", type(style).__name__, name)
             last = None         # redraw now, whatever its pace
+        for name in (live.take_presses() if live and getattr(live, "presses", None) else ()):   # real buttons (hardware)
+            try:
+                style.press(name)
+            except Exception:
+                log.exception("%s: a press of %r failed", type(style).__name__, name)
+            last = None
         if last is None or started - last_at >= frame_time - 1e-3:
             last, last_at = style.render(now), started
             if overlays:

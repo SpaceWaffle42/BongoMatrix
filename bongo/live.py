@@ -62,6 +62,7 @@ class Live:
         self.index = None           # playlist position on now (None for splash, sleep, pushes)
         self.reload = threading.Event()  # config saved: the player restarts with it
         self.acts: collections.deque = collections.deque(maxlen=8)   # (module, name, when): buttons pressed (Module.actions)
+        self.presses: collections.deque = collections.deque(maxlen=8)   # (module, name, when): real buttons (hardware)
         # the screen editor's "Preview on the panel": an unsaved draft the player draws over the playlist for a while
         self.preview = PanelPreview(on_end=self._preview_ended)
         self.mask = None            # callable(entry as a dict) -> the same without its secret settings (bongo/standins.py):
@@ -128,6 +129,18 @@ class Live:
             self.acts.clear()
         return names
 
+    def take_presses(self) -> list:
+        """A real button's short presses (hardware, ``Style.press``) for the module on the panel now, as ``take_acts``:
+        any for another module, or stale, are dropped."""
+        if not self.presses:
+            return []
+        with self._lock:
+            on = self.entry.module if self.entry else None
+            fresh = time.monotonic() - ACT_KEEPS
+            names = [name for module, name, when in self.presses if module == on and when >= fresh]
+            self.presses.clear()
+        return names
+
     def take_push(self):
         if self.pushes and self.preview.active:
             return None         # a draft is being previewed on the panel: the message waits until that ends
@@ -179,6 +192,12 @@ class Live:
         """A button of ``module`` was pressed: its screen on the panel hears of it before its next frame."""
         with self._lock:
             self.acts.append((module, name, time.monotonic()))
+
+    def press(self, module: str, name: str) -> None:
+        """A real button of ``module`` was pressed (hardware): its screen on the panel gets ``Style.press`` before its
+        next frame."""
+        with self._lock:
+            self.presses.append((module, name, time.monotonic()))
 
     def set_brightness(self, level: int | None, until: dt.datetime | None = None) -> None:
         """Hold the panel at ``level`` (1 to 100) whatever the schedule says; None: follow the schedule again.

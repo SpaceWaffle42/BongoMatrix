@@ -377,6 +377,8 @@ class RemoteStyle(Style):
                      # and where you live is one of them. A module that needs a place asks for it in its own settings
                      "seed": self.ctx.rng.getrandbits(32), "home": None, "calendar": self.ctx.calendar,
                      "preview": self.ctx.preview}
+        if self.spec.get("readings"):
+            self.info["readings"] = self._readings()
         own = self.spec.get("settings")           # the module's own settings (its card in Settings), read-only
         if own is True:
             from bongo.abilities import STORE
@@ -402,6 +404,25 @@ class RemoteStyle(Style):
 
     most_overrun = 60.0   # s an imported screen may stay past its time while busy (a built-in one: player.OVERRUN)
 
+    def _readings(self) -> dict:
+        """The known kinds this module asked for ("readings" in its spec), as it may read them now: the samples in a
+        preview, what the hardware helper last read on the panel (none while Hardware is off)."""
+        kinds = self.spec.get("readings") or ()
+        if self.ctx.preview:
+            from bongo.module import sample_readings
+            return sample_readings(kinds)
+        hardware = sys.modules.get("bongo.hardware.service")   # (only ever loaded while Hardware is on)
+        return hardware.readings_for(self.spec["id"], kinds) if hardware is not None else {}
+
+    def press(self, name):
+        """A short press of one of its real buttons while this screen is on the panel (never a preview's)."""
+        if self.handle is None or self.generation != self.child.generation or self.ctx.preview:
+            return
+        try:
+            self.child.call({"op": "press", "h": self.handle, "name": name}, FRAME_WAIT, lock_wait=FRAME_LOCK_WAIT)
+        except ChildError as error:
+            log.warning("module %s, %s: the %s button: %s", self.spec["id"], self.style_name, name, self.child._said(error))
+
     def act(self, name):
         if self.handle is None or self.generation != self.child.generation:
             return
@@ -417,7 +438,10 @@ class RemoteStyle(Style):
             self.finished, self.stay = True, False
             return self.blank
         try:
-            header, data = self.child.call({"op": "render", "h": self.handle, "now": now.isoformat(), "hand_over_at": self.hand_over_at}, FRAME_WAIT, body=True,
+            msg = {"op": "render", "h": self.handle, "now": now.isoformat(), "hand_over_at": self.hand_over_at}
+            if self.spec.get("readings"):            # (as the panel's status goes with a tick: hardware-scoping.md, 4)
+                msg["readings"] = self._readings()
+            header, data = self.child.call(msg, FRAME_WAIT, body=True,
                                            most_body=self.ctx.width * self.ctx.height * 3, lock_wait=FRAME_LOCK_WAIT)
             if data is None or len(data) != self.ctx.width * self.ctx.height * 3:
                 raise ChildError("a frame of the wrong size")

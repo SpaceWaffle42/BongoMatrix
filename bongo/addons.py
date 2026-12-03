@@ -129,7 +129,14 @@ def spec_for(module_id: str, info: dict) -> dict:
     return {"id": module_id, "dir": str(folder() / module_id), "data": str(work_dir(module_id)), "uid": info["uid"],
             "net": "gate" if info.get("only_listed", True) else "open", "sites": info.get("sites", []),
             **({"settings": True} if abilities.has_card(info.get("abilities")) else {}),   # (it has settings of its own)
+            **_readings(info.get("abilities")),   # (the known kinds it asked for: sent with each frame and tick)
             "stay": bool((info.get("abilities") or {}).get("stay"))}   # (Style.stay: kept while live only if it asked, and was let)
+
+
+def _readings(asked) -> dict:
+    """{"readings": the kinds of reading it asked for} for its child's spec, or nothing (hardware, module API 3)."""
+    kinds = (((asked or {}) if isinstance(asked, dict) else {}).get("hardware") or {}).get("readings")
+    return {"readings": list(kinds)} if kinds else {}
 
 
 def apply_home(module_id: str, info: dict | None) -> None:
@@ -491,7 +498,7 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
     module_id = manifest["id"]
     asked = manifest.get("abilities") or {}
     spec = {"id": TRIAL_PREFIX + module_id, "module_id": module_id, "dir": str(dest), "data": str(dest.parent / "work"), "uid": uid,
-            "net": "gate", "sites": manifest["sites"],
+            "net": "gate", "sites": manifest["sites"], **_readings(asked),   # (a preview: sample readings, never real ones)
             # not trusted yet: its screens are tried with its settings' defaults (never what was typed into an
             # installed version), its background task isn't run, and it has no home-network address
             **({"settings": {f["name"]: f.get("default", "") for f in abilities.fields(asked, assignments=False)}}

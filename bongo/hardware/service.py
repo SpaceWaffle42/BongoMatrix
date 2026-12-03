@@ -20,6 +20,7 @@ log = logging.getLogger("bongo.hardware")
 _lock = threading.Lock()
 _running = None          # (Supervisor, Broker) while on
 _last_scan = [None]      # what "Look for I2C devices" last found (forgotten when hardware stops)
+_live = [None]           # the display's Live, for a press while the module is on the panel (``follow``)
 _tests: dict = {}        # (module, button) -> {"until": monotonic s, "pressed": bool}: the owner's "Test the button"
 TEST_FOR = 20.0          # s a "Test the button" waits for a press
 
@@ -29,10 +30,13 @@ def fake_spec() -> dict | None:
     return fake.load(os.environ.get("BONGO_HARDWARE_FAKE"))
 
 
-def follow(config: dict, load) -> None:
+def follow(config: dict, load, live=None) -> None:
     """Make hardware match the switch in ``config`` (``load()``: the saved config, read again when it is needed).
-    Called by the display after the panel is up, and again after every save."""
+    Called by the display after the panel is up, and again after every save. ``live``: where presses go while the
+    module is on the panel."""
     from bongo import config as cfg
+    if live is not None:
+        _live[0] = live
     if cfg.hardware_enabled(config):
         start(load)
         wake()
@@ -196,8 +200,20 @@ def pressed(module_id: str, name: str) -> None:
 
 
 def deliver(module_id: str, name: str) -> None:
-    """Pass a press on to the module (step 8, part two)."""
-    log.debug("hardware: a press of %s's %s, dropped", module_id, name)
+    """Pass a press on to the module: to its screen's ``Style.press`` while one of its screens is on the panel, else to
+    its background task at the next tick (``Background.press``), else it is dropped. Previews never get one."""
+    import sys
+    live = _live[0]
+    entry = getattr(live, "entry", None)
+    if live is not None and entry is not None and getattr(entry, "module", None) == module_id:
+        live.press(module_id, name)
+        return
+    background = sys.modules.get("bongo.sandbox.background")
+    runner = background.RUNNERS.get(module_id) if background is not None else None
+    if runner is not None:
+        runner.press(name)
+        return
+    log.debug("hardware: a press of %s's %s, dropped (it isn't on the panel and has no background task)", module_id, name)
 
 
 def paused(module_id: str) -> bool:

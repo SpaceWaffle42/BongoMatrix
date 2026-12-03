@@ -6,10 +6,12 @@ knows anything about it.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import random
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, NamedTuple
 from zoneinfo import ZoneInfo
 
 from PIL import Image
@@ -21,6 +23,52 @@ API = 3   # what a module can count on from this Matrix. 2: ``Background``, ``Mo
 #           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network").
 #           3: the "hardware" ability (bongo/abilities.py: readings, buttons, raw "gpio_in" and "i2c"), experimental,
 #           and off on a Matrix until its owner switches Settings > Device > Hardware on
+
+
+class Reading(NamedTuple):
+    """A known kind of reading from a shared sensor on this Matrix (hardware-scoping.md, section 5): ``value`` (None if
+    the last read failed), ``unit`` ("°C", "%", "hPa" or "lx"), ``at`` (when it was read: a timestamp, as
+    ``time.time()``) and ``ok`` (False: the last read failed)."""
+    value: float | None
+    unit: str
+    at: float
+    ok: bool
+
+
+UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}   # the known kinds (bongo.hardware.rules)
+SAMPLE_READINGS = {"temperature": 21.5, "humidity": 45.0, "pressure": 1013.0, "light": 300.0}   # what previews read
+
+
+def sample_readings(kinds=None, given: dict | None = None) -> dict:
+    """Readings for a preview: the samples (or ``given``: {kind: value}, ``bongo preview --reading``), read just now."""
+    now = time.time()
+    return {k: {"value": float((given or {}).get(k, SAMPLE_READINGS[k])), "unit": UNITS[k], "at": now, "ok": True}
+            for k in (UNITS if kinds is None else kinds) if k in UNITS}
+
+
+def clean_readings(raw) -> dict:
+    """Readings as the Matrix sends them, kept only if they are the right shape: {kind: {"value", "unit", "at", "ok"}}."""
+    out = {}
+    for kind, r in (raw.items() if isinstance(raw, dict) else ()):
+        if kind not in UNITS or not isinstance(r, dict):
+            continue
+        value, at = r.get("value"), r.get("at")
+        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)):
+            continue
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at):
+            continue
+        ok = r.get("ok") is True and value is not None
+        out[kind] = {"value": None if value is None else float(value), "unit": UNITS[kind], "at": float(at), "ok": ok}
+    return out
+
+
+def _reading(readings, kind: str, max_age: float | None) -> Reading | None:
+    r = (readings or {}).get(kind)
+    if not r:
+        return None
+    if max_age is not None and time.time() - r["at"] > max_age:
+        return None
+    return Reading(r["value"], r["unit"], r["at"], r["ok"])
 
 
 @dataclass
@@ -37,9 +85,17 @@ class Context:
     preview: bool = False  # True: a picture for the dashboard (possibly of a made-up moment), not the screen on the panel.
     #                        A module that keeps something going between frames must not let a preview move it on.
     module_settings: dict = field(default_factory=dict)  # an imported module's own settings (its card in Settings), if it has any
+    readings: dict | None = None  # the known kinds it may read (hardware, module API 3): ``reading``
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(self.tz)
+
+    def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
+        """The latest ``kind`` of reading ("temperature", "humidity", "pressure" or "light") from a sensor on this Matrix,
+        if its bongo-module.json asks for it ("abilities": {"hardware": {"readings": [...]}}), Hardware is on and a
+        sensor of that kind is set up: a ``Reading``, else None. ``max_age``: None too if it was read longer ago than
+        that many seconds. Previews get samples (21.5 °C, 45 %, 1013 hPa, 300 lx)."""
+        return _reading(self.readings, kind, max_age)
 
     def canvas(self, colour=(0, 0, 0)) -> Image.Image:
         return Image.new("RGB", (self.width, self.height), colour)
@@ -79,6 +135,11 @@ class Style:
     def act(self, name: str) -> None:
         """Someone pressed one of the module's buttons (``Module.actions``) while this screen is on the panel.
         Called between frames: note what was asked and return at once; ``render`` shows it."""
+
+    def press(self, name: str) -> None:
+        """A short press of a real button wired to the Matrix, one the module asked for ("abilities": {"hardware":
+        {"buttons": [{"name": ...}]}}), while this screen is on the panel (never in a preview). Called between frames:
+        note it and return at once."""
 
 
 class Panel:
@@ -138,6 +199,7 @@ class Background:
         self.settings = settings      # the module's own settings (its card in Settings), secrets included
         self.panel = panel
         self._status = None
+        self._readings: dict = {}     # (given with each tick: ``reading``)
 
     def start(self) -> None:
         """Once, before the first tick."""
@@ -147,6 +209,14 @@ class Background:
 
     def settings_changed(self) -> None:
         """``self.settings`` has just changed (someone saved the module's card)."""
+
+    def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
+        """As ``Context.reading``: the latest reading of ``kind`` from a sensor on this Matrix, or None."""
+        return _reading(self._readings, kind, max_age)
+
+    def press(self, name: str) -> None:
+        """A short press of one of its real buttons while none of its screens is on the panel: called just before the
+        next ``tick``. (While one is, that screen's ``Style.press`` gets it.)"""
 
     def stop(self) -> None:
         """The module is being switched off, removed or updated, or the Matrix is stopping: say goodbye (close a

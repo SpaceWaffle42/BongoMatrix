@@ -67,6 +67,21 @@ def _setting(text: str):
         return key, value
 
 
+def _reading(text: str) -> tuple[str, float]:
+    """'temperature=19.5': what ``ctx.reading`` gives a preview (hardware, the known kinds)."""
+    from bongo.module import UNITS
+    kind, _, value = text.partition("=")
+    if kind not in UNITS:
+        raise argparse.ArgumentTypeError(f"{kind!r} isn't a kind of reading ({', '.join(UNITS)})")
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number") from None
+    if number != number or number in (float("inf"), float("-inf")):
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number")
+    return kind, number
+
+
 def _margins(text: str) -> dict:
     """'2' or '1,2' or '1,2,1,2' (CSS order: top, right, bottom, left)."""
     values = [int(v) for v in text.split(",")]
@@ -182,13 +197,14 @@ def _hardware(config):
         sys.exit(f"bongo: {error}")
 
 
-def follow_hardware(config: dict, load) -> None:
+def follow_hardware(config: dict, load, live=None) -> None:
     """Settings > Device > Hardware (experimental): its helper and broker run only while it is on and the panel is up.
-    Off, nothing of the hardware support is imported, unless it was on a moment ago (then it is stopped)."""
+    Off, nothing of the hardware support is imported, unless it was on a moment ago (then it is stopped). ``live``:
+    where a button's press goes while its module is on the panel."""
     if cfg.hardware_enabled(config) or "bongo.hardware.service" in sys.modules:
         try:
             from bongo.hardware import service
-            service.follow(config, load)
+            service.follow(config, load, live)
         except Exception:  # noqa: BLE001 - hardware is never fatal: the panel plays on
             logging.warning("hardware couldn't be started", exc_info=True)
 
@@ -292,6 +308,9 @@ def main(argv=None) -> int:
                          help="the panel to preview: 64x32 (default), 128x32 or 64x64")
     preview.add_argument("--safe-area", type=_margins, metavar="T,R,B,L",
                          help="preview inside a safe area; the hidden border is tinted")
+    preview.add_argument("--reading", action="append", default=[], type=_reading, metavar="KIND=VALUE",
+                         help="what ctx.reading(KIND) gives (temperature, humidity, pressure or light); the rest read "
+                              "the samples (21.5 °C, 45 %%, 1013 hPa, 300 lx)")
     calibrate = sub.add_parser("calibrate")
     calibrate.add_argument("--margins", type=_margins, metavar="T,R,B,L",
                            help="try margins without saving (default: the config's safe_area)")
@@ -386,7 +405,9 @@ def main(argv=None) -> int:
 
         cols, rows = (int(n) for n in args.size.split("x"))
         area = SafeArea(**(args.safe_area or {}), panel_width=cols, panel_height=rows)
-        ctx = Context(width=area.width, height=area.height, rng=random.Random(args.seed))
+        from bongo.module import sample_readings
+        ctx = Context(width=area.width, height=area.height, rng=random.Random(args.seed),
+                      readings=sample_readings(given=dict(args.reading)))   # (a preview: samples, or --reading)
         style = modules[args.module].create(args.style, dict(args.set), ctx)
         panel = RecordingPanel(cols, rows)
         start = dt.datetime.now()
@@ -466,7 +487,7 @@ def main(argv=None) -> int:
     import threading
     live.panel_up = True
     live.beat()   # starting up doesn't count against it
-    follow_hardware(config, lambda: cfg.load(Path(args.config)))   # (now the panel is up, before any module's child starts)
+    follow_hardware(config, lambda: cfg.load(Path(args.config)), live)   # (now the panel is up, before any module's child starts)
     from bongo import addons as _addons
     _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
@@ -480,7 +501,7 @@ def main(argv=None) -> int:
     atexit.register(background.stop_all)
     threading.Thread(target=live.watch, args=(threading.Event(),), daemon=True, name="watchdog").start()
     def play_config(config, first):
-        follow_hardware(config, lambda: cfg.load(Path(args.config)))   # (after the panel is up; off: nothing loads)
+        follow_hardware(config, lambda: cfg.load(Path(args.config)), live)   # (after the panel is up; off: nothing loads)
         schedule = Schedule.from_config(config)
         if not first:
             schedule.boot = None  # the boot screen plays once, not after a dashboard save
