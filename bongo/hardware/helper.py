@@ -14,7 +14,9 @@ is muted for 10 s ("too noisy"). A button's pin (level 1) is debounced harder (`
 
 The shared sensors (level 1, the known kinds) are read here, when the broker asks ("readings"), by the small drivers in
 ``drivers.py``: each through the I2C worker, to the sensor's own address only, checked against what is given to
-modules (an address is a shared sensor or given for direct access, never both).
+modules (an address is a shared sensor or given for direct access, never both). Known-kind reads go first: while a
+round of readings is on, a module's direct request waits for it (within its own deadline), and the round's bus time
+("took") goes back to the broker, which counts it in the modules' global budget.
 """
 from __future__ import annotations
 
@@ -36,6 +38,8 @@ NOISY_FOR = 10.0          # ...for this long
 MOST_AT_ONCE = 8          # requests handled at once (more: "busy")
 BUTTON_SETTLE = 0.05      # s a button's pin must settle: an edge sooner after the last one is a bounce
 SENSOR_CALL = 0.5         # s for each of a driver's transactions
+SENSOR_WAIT = SENSOR_CALL + 1.0   # s a driver's transaction waits for the bus: past a module's whole call (1 s at most)
+MIN_CALL = 0.05           # s: a module's transaction never gets less (broker.MIN_CALL: a tiny one would look wedged)
 PI_CHIP = "pinctrl-bcm2"  # the label of the Pi's own header GPIO chip (bcm2835, bcm2711...)
 CORES = {0, 1, 2}         # where it runs, when the Pi has four cores (the panel's thread is left core 3)
 
@@ -56,6 +60,9 @@ class Helper:
         self.buttons: set = set()              # the pins that are buttons (presses, not edges)
         self.button_last: dict = {}            # pin -> s (the kernel's clock) of its last edge taken
         self.sensors: dict = {}                # id -> {"driver", "address", "drv"}: the shared sensors that stand
+        self.no_round = threading.Event()      # set while no round of readings is on (known-kind reads go first)
+        self.no_round.set()
+        self.round_took = 0.0                  # bus time of the round of readings now on
         self.bus = "ok"
         self.slots = threading.BoundedSemaphore(MOST_AT_ONCE)
         self.wake_r, self.wake_w = os.pipe()
@@ -218,13 +225,16 @@ class Helper:
 
         def xfer(write: bytes, read: int) -> bytes:
             try:
-                reply = self.worker.call({"op": "i2c", "address": address, "write": write.hex(), "read": read}, SENSOR_CALL)
+                reply = self.worker.call({"op": "i2c", "address": address, "write": write.hex(), "read": read}, SENSOR_CALL,
+                                         SENSOR_WAIT)   # (wait: a module's transaction on the bus; the sensor waits it out)
             except Busy:
                 raise drivers.DriverError("busy") from None
             except Failed as failed:
                 self._health(address, False)
+                self.round_took += SENSOR_CALL                   # (it held the bus for all of that)
                 raise drivers.DriverError(failed.reason) from None
             self._health(address, reply["ok"] or reply.get("reason") == "no answer")
+            self.round_took += float(reply.get("took", 0.0) or 0.0)
             if not reply["ok"]:
                 raise drivers.DriverError(reply.get("reason", "unavailable"))
             return bytes.fromhex(reply.get("data", ""))
@@ -239,14 +249,20 @@ class Helper:
             return wire.failure(msg["id"], "refused")
         if self.worker is None:
             return wire.failure(msg["id"], "unavailable")
+        start = time.monotonic()
+        if not self.no_round.wait(msg["timeout"]):          # (the shared sensors first: a round of readings is on)
+            return wire.failure(msg["id"], "busy")
+        left = msg["timeout"] - (time.monotonic() - start)
+        if left < MIN_CALL:                                 # (held back too long by the round: "busy", never a wedge)
+            return wire.failure(msg["id"], "busy")
         try:
             reply = self.worker.call({"op": "i2c", "address": address, "write": msg["write"], "read": msg["read"]},
-                                     msg["timeout"])
+                                     left)
         except Busy:
             return wire.failure(msg["id"], "busy")
         except Failed as failed:
             self._health(address, False)
-            return {**wire.failure(msg["id"], failed.reason), "took": msg["timeout"]}
+            return {**wire.failure(msg["id"], failed.reason), "took": left}
         self._health(address, reply["ok"] or reply.get("reason") == "no answer")
         out = {k: v for k, v in reply.items() if k in ("ok", "reason", "data", "took")}
         return {"id": msg["id"], **out}
@@ -266,6 +282,15 @@ class Helper:
         again next time."""
         from bongo.hardware import drivers
         out = {}
+        self.no_round.clear()                               # (a module's direct request waits until the round is done)
+        self.round_took = 0.0
+        try:
+            self._read_all(out, drivers)
+        finally:
+            self.no_round.set()
+        return {"id": msg["id"], "ok": True, "readings": out, "took": round(min(self.round_took, 3600.0), 4)}
+
+    def _read_all(self, out: dict, drivers) -> None:
         for sensor_id, sensor in list(self.sensors.items()):
             try:
                 values = sensor["drv"].read()
@@ -276,7 +301,6 @@ class Helper:
                 reason = getattr(error, "reason", "bad data")
                 out[sensor_id] = {"ok": False, "values": {}, "reason": reason if reason in wire.REASONS else "unavailable"}
                 sensor["drv"] = self._driver(sensor["driver"], sensor["address"])
-        return {"id": msg["id"], "ok": True, "readings": out}
 
     def op_scan(self, msg: dict) -> dict:
         if self.worker is None:

@@ -1,10 +1,10 @@
 # Extra hardware for modules (draft, experimental)
 
 > **Draft, for the hardware build (design: hardware-scoping.md, step 5).** Nothing here has been tested on a real
-> Pi with a sensor or a button wired up. Parts of it describe what later steps build: the hardware helper, the
-> readers and `bongo hardware selftest` (step 7), the drivers and buttons (step 8) and direct access (steps 9a and
-> 9b). Until those are in, a module can ask for hardware and be given pins and addresses, but it gets no readings,
-> presses or devices. The worked examples (room temperature; an SCD40 CO2 sensor) come in step 10, in MODULES.md.
+> Pi with a sensor or a button wired up. Everything it describes is built: the hardware helper, the readers and
+> `bongo hardware selftest` (step 7), the drivers and buttons (step 8), and direct access to inputs (step 9a) and to
+> I2C devices (step 9b), all checked only on the fake bus and chip. The worked examples (room temperature; an SCD40
+> CO2 sensor) come in step 10, in MODULES.md.
 
 ## What it is
 
@@ -82,11 +82,71 @@ class Door(Background):
 - An input that changes **over 200 times a second** is ignored for 10 seconds: your calls get "too noisy", and your
   card and the Hardware box say so. A floating input (no pull) or a loose wire usually does this.
 - Up to 20 requests a second, one at a time. A call from a screen, or from your task's `stop`, gets
-  `HardwareError("only from a background task")`. That is a guard-rail, not a wall: it lives in your own process, so
-  code could get round it. What is enforced is the Matrix's side: only what the owner gave, the limits above, 1 s a call.
+  `HardwareError("only from a background task")` (`stop` may make one I2C call: see below). That is a guard-rail,
+  not a wall: it lives in your own process, so code could get round it. What is enforced is the Matrix's side: only
+  what the owner gave, the limits above, 1 s a call.
 - A name that isn't one your `bongo-module.json` could list (lower case, up to 32 characters) gets "refused".
 - `error.reason` is a short key: "refused" (not given, or not agreed to), "busy", "timed out", "unavailable", "off",
   "too fast", "too noisy", "paused", "one at a time", "preview" or "screen".
+
+## I2C devices (`i2c`, step 9b): experimental
+
+Raw I2C is **experimental, untested on real hardware**, and the owner is told so at the second tick, in the Hardware
+box and in your card. From your background task, by the name in your `bongo-module.json`:
+
+```python
+from bongo.module import Background, HardwareError   # HardwareError is an OSError
+
+class Air(Background):
+    every = 5
+
+    def start(self):
+        self.co2 = self.hw.i2c("co2")                 # the address the owner chose; nothing is asked yet
+        self.co2.write(bytes([0x21, 0xB1]))           # one transaction: write
+
+    def tick(self, now):
+        try:
+            data = self.co2.write_read(bytes([0xEC, 0x05]), 9)   # write, then read 9 bytes, as one transaction
+        except HardwareError as error:                # refused, busy, timed out, no answer, unavailable...
+            return self.report(f"CO2 sensor: {error}", ok=False)
+
+    def stop(self):
+        try:
+            self.co2.write(bytes([0x3F, 0x86]))       # the one I2C call allowed from stop
+        except HardwareError:
+            pass
+```
+
+- `self.hw.i2c(name)` gives a device with `.write(data)`, `.read(n)` and `.write_read(data, n)`. `data` is `bytes`
+  (1 to **32**); `n` is 1 to **64**. Over that: "too big"; anything that isn't bytes or a whole number: "refused".
+  `.read` and `.write_read` return exactly `n` bytes.
+- Each call is **one transaction** of plain 7-bit messages to your device's own address, built by the Matrix: no
+  10-bit addressing, no general call, no other address, no other bus. `write_read` is a write then a read with a
+  repeated start, the usual way to ask a chip for a register or a command's answer.
+- The Matrix refuses 0x00-0x07, 0x78-0x7F, 0x68 (the HAT's clock) and any address a kernel driver owns ("UU"),
+  whatever your manifest lists.
+- **Limits**: 5 transactions a second ("too many requests"), one at a time, **1 s** a call ("timed out"), 10 % of
+  the bus's time over 10 s ("too many requests") and 25 % for all modules together, the shared sensors' readings
+  included ("the bus is busy"). The shared sensors always go first: while they are being read, your call waits for
+  them, within its 1 s. The box and your card say "waiting its turn" while your requests are turned away to share.
+- "no answer": nothing acknowledged at the address (unplugged, the wrong address, or a chip that is busy measuring
+  and doesn't answer until it is done: read your datasheet's timings and wait in a later tick, not in a loop).
+- **A device that keeps the bus busy**: a call that times out holds the bus for everyone, and the Matrix may stop
+  and restart its I2C worker ("the bus is busy" for a few seconds, for every module). Three time-outs within 10
+  minutes and your module's direct access is **paused for 30 minutes**, inputs included ("paused for 30 minutes: it
+  kept the bus busy"). Its card and the Hardware box say so.
+- **Your own screen freezes** on its last frame while your call waits on the bus (up to 1 s), because your screens
+  and your background task share one process. Other modules' screens are never affected.
+- **From `stop`, one I2C call** (with the usual 1 s), so you can tell a sensor to stop measuring or sleep: an SCD40
+  left measuring, for one, refuses the next "start". A second call gets "one I2C call from stop, at most", and inputs
+  aren't read from `stop`. Like the rest of the background-only check, that is a guard-rail in your own process: the
+  Matrix's side (only your device, the limits, 1 s a call) is what is enforced. `stop` isn't called after a crash or a
+  hang, and when Hardware is switched off the bus is already gone (that call gets "hardware unavailable"), so don't
+  rely on it: send your "start" again in `start` and handle the answer you get.
+- In the box, your device shows "answering" or "not answering" after your last request.
+- Previews never talk to the bus: `HardwareError("not on a preview")`. A dashboard preview of an installed module
+  shares its live process, so it may draw what your background task really read.
+- `error.reason` adds "no answer", "too big" and "stop" to the keys above.
 
 ## Flicker: nobody has measured it
 

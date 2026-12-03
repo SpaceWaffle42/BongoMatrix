@@ -65,9 +65,10 @@ def clean_readings(raw) -> dict:
 class HardwareError(OSError):
     """Direct access to a device didn't work (hardware-scoping.md, section 6). An ``OSError``; its words
     (``str(error)``) say why, in a few words fit for the module's status line: "refused", "the bus is busy", "timed
-    out", "hardware unavailable", "hardware is off", "too many requests", "too noisy" (an input firing over 200 times a
-    second is ignored for 10 seconds), "paused for 30 minutes: it kept the bus busy", "one request at a time", "not on
-    a preview" or "only from a background task". ``reason`` is the same as a short key ("refused", "busy", "off"...)."""
+    out", "no answer", "hardware unavailable", "hardware is off", "too many requests", "too big", "too noisy" (an input
+    firing over 200 times a second is ignored for 10 seconds), "paused for 30 minutes: it kept the bus busy", "one
+    request at a time", "not on a preview", "only from a background task" or "one I2C call from stop, at most".
+    ``reason`` is the same as a short key ("refused", "busy", "off"...)."""
 
     def __init__(self, reason: str, text: str | None = None):
         super().__init__(text or reason)
@@ -76,11 +77,12 @@ class HardwareError(OSError):
 
 class Hardware:
     """``Background.hw``: the devices this module asked for in bongo-module.json ("abilities": {"hardware": {"gpio_in":
-    [...]}}) and its owner agreed to with the second tick and wired to a pin in its card. By the module's own names
-    ("door"), never a pin. Only from its background task (``start``, ``tick``, ``press``, ``settings_changed``; not
-    ``stop``): a call from a screen raises ``HardwareError``. That check is a guard-rail in the module's own process,
-    which its code could get round; the broker's grants, limits and 1 s deadline are what is enforced. Experimental,
-    untested on real hardware."""
+    [...], "i2c": [...]}}) and its owner agreed to with the second tick and wired to a pin or an address in its card. By
+    the module's own names ("door", "co2"), never a pin or an address. Only from its background task (``start``,
+    ``tick``, ``press``, ``settings_changed``; from ``stop``, one I2C call and nothing else, so a sensor can be told to
+    stop or sleep): a call from a screen raises ``HardwareError``. That check is a guard-rail in the module's own
+    process, which its code could get round; the broker's grants, limits and 1 s deadline are what is enforced.
+    Experimental, untested on real hardware."""
 
     def value(self, name: str) -> int:
         """The input's level now: 1 (high) or 0 (low). ``HardwareError`` if it can't be read."""
@@ -92,10 +94,68 @@ class Hardware:
         if they can't be had, "too noisy" for 10 seconds after it fired over 200 times in a second."""
         return _hardware_call("gpio_events", name)["events"]
 
+    def i2c(self, name: str) -> "I2CDevice":
+        """One I2C device it asked for ("i2c": [{"name": "co2", ...}]), at the address its owner chose in its card: an
+        ``I2CDevice``. Nothing is asked here; each of the device's calls is one transaction. Experimental, untested on
+        real hardware."""
+        return I2CDevice(name)
 
-def _hardware_call(op: str, name: str) -> dict:
+
+class I2CDevice:
+    """``self.hw.i2c(name)``: one I2C device on this Matrix's bus, by the module's own name. Each call is one
+    transaction (plain 7-bit messages, to its own address only), from the background task only, and may raise
+    ``HardwareError``: "refused", "the bus is busy", "timed out", "no answer" (nothing answered at its address),
+    "hardware unavailable", "too many requests" (over 5 a second, or over its share of the bus), "too big" (over 32
+    bytes written or 64 read) or "paused for 30 minutes: it kept the bus busy". A call holds the bus for 1 s at most;
+    while it waits, the module's own screen stays on its last frame. Experimental, untested on real hardware."""
+
+    MOST_WRITE, MOST_READ = 32, 64
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"I2CDevice({self.name!r})"
+
+    def write(self, data: bytes) -> None:
+        """Write ``data`` (1 to 32 bytes) to the device."""
+        self._call(_i2c_bytes(data), 0)
+
+    def read(self, n: int) -> bytes:
+        """Read ``n`` bytes (1 to 64) from the device."""
+        return self._call(b"", _i2c_count(n))
+
+    def write_read(self, data: bytes, n: int) -> bytes:
+        """Write ``data`` (1 to 32 bytes), then read ``n`` bytes (1 to 64), as one transaction (a repeated start: how
+        most chips are asked for a register or a command's answer)."""
+        return self._call(_i2c_bytes(data), _i2c_count(n))
+
+    def _call(self, data: bytes, n: int) -> bytes:
+        return _hardware_call("i2c", self.name, write=data, read=n)["data"]
+
+
+def _i2c_bytes(data) -> bytes:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise HardwareError("refused")                   # (bytes only: a str or a list of numbers isn't guessed at)
+    data = bytes(data)
+    if len(data) > I2CDevice.MOST_WRITE:
+        raise HardwareError("too big")
+    if not data:
+        raise HardwareError("refused")
+    return data
+
+
+def _i2c_count(n) -> int:
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise HardwareError("refused")
+    if n > I2CDevice.MOST_READ:
+        raise HardwareError("too big")
+    return n
+
+
+def _hardware_call(op: str, name: str, **fields) -> dict:
     from bongo.sandbox import host
-    return host.hardware_call(op, name)
+    return host.hardware_call(op, name, **fields)
 
 
 _HARDWARE = Hardware()
@@ -255,8 +315,9 @@ class Background:
 
     @property
     def hw(self) -> Hardware:
-        """Its devices, by its own names (raw ``gpio_in`` inputs: ``self.hw.events("door")``, ``self.hw.value("door")``).
-        See ``Hardware``; every call may raise ``HardwareError``."""
+        """Its devices, by its own names (raw ``gpio_in`` inputs: ``self.hw.events("door")``, ``self.hw.value("door")``;
+        an ``i2c`` device: ``self.hw.i2c("co2").write_read(...)``). See ``Hardware``; every call may raise
+        ``HardwareError``."""
         return _HARDWARE
 
     def press(self, name: str) -> None:
@@ -266,7 +327,9 @@ class Background:
     def stop(self) -> None:
         """The module is being switched off, removed or updated, or the Matrix is stopping: say goodbye (close a
         connection, tell the far end you are going) in at most 2 seconds. Past that the process is stopped
-        anyway. Not called after a crash or a hang. The panel controls can't be used from here."""
+        anyway. Not called after a crash or a hang. The panel controls can't be used from here. One I2C call may be
+        made (``self.hw.i2c(name)``: to tell a sensor to stop measuring or sleep), with the usual 1 s deadline; any
+        other hardware call raises ``HardwareError``."""
 
     def report(self, text: str, ok: bool = True) -> None:
         """The module's one-line status in the dashboard ("Connected", or what's wrong in a few words: up to 80

@@ -23,6 +23,8 @@ _last_scan = [None]      # what "Look for I2C devices" last found (forgotten whe
 _live = [None]           # the display's Live, for a press while the module is on the panel (``follow``)
 _tests: dict = {}        # (module, button) -> {"until": monotonic s, "pressed": bool}: the owner's "Test the button"
 TEST_FOR = 20.0          # s a "Test the button" waits for a press
+SHARING = {"share": "waiting its turn: it used its tenth of the bus",
+           "budget": "waiting its turn: the bus is shared with the sensors and other modules"}
 
 
 def fake_spec() -> dict | None:
@@ -131,7 +133,9 @@ def status() -> dict:
     The known kinds (step 8) add "sensors" ({id: {"ok", "values", "reason"?, "age"?}} for the shared sensors the helper
     reads), "routes" ({module: {kind: sensor id}}) and "given" ({"module/name": {"state": "ok" | "error", "state_text"?}}
     for what is given to modules: "answering", or why it isn't given). Direct access (step 9a) adds "trouble": "noisy"
-    (an input ignored for 10 s for firing over 200 times a second) or "paused" (the module's 30-minute bar)."""
+    (an input ignored for 10 s for firing over 200 times a second) or "paused" (the module's 30-minute bar). An I2C
+    device (step 9b) says "answering" or "not answering" after its module's last request, and "trouble": "sharing"
+    ("waiting its turn") while its requests are turned away for its share of the bus or for all modules' budget."""
     running = _running
     if running is None:
         return {"helper": None, "can_scan": False, "scan": None, "refused": [], "sensors": {}, "routes": {}, "given": {}}
@@ -158,6 +162,9 @@ def status() -> dict:
                     if g["kind"] == "i2c" and (owner, name) in broker.answered:
                         one = ({"state": "ok", "state_text": "answering"} if broker.answered[(owner, name)]
                                else {"state": "error", "state_text": "not answering"})
+                    waited = broker.waiting_turn(owner, name, now) if g["kind"] == "i2c" else None
+                    if waited:                         # (not wrong: its requests wait while the bus is shared)
+                        one = {"state": "ok", "trouble": "sharing", "state_text": SHARING[waited]}
                     account = broker.accounts.get(owner)
                     if g["kind"] != "button" and account is not None and account.paused_until > now:
                         one = {"state": "error", "state_text": "paused for 30 minutes: it kept the I2C bus busy",

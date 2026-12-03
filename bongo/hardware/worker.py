@@ -181,11 +181,12 @@ class Worker:
     def stuck(self) -> bool:
         return self.stuck_since is not None
 
-    def call(self, msg: dict, timeout: float) -> dict:
-        """Send one request and wait up to ``timeout`` s. Busy if the worker is stuck or resting; Failed("timed out")."""
+    def call(self, msg: dict, timeout: float, wait: float | None = None) -> dict:
+        """Send one request and wait up to ``timeout`` s. Busy if the worker is stuck or resting; Failed("timed out").
+        ``wait``: how long to wait for the bus while another transaction is on it (``timeout`` if not given)."""
         if self.closed or self.stuck or time.monotonic() < self.rest_until:
             raise Busy()
-        if not self.lock.acquire(timeout=max(0.0, timeout)):
+        if not self.lock.acquire(timeout=max(0.0, timeout if wait is None else wait)):
             raise Busy()
         try:
             if self.stuck:

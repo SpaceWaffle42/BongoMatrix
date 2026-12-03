@@ -1460,15 +1460,19 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         return card
 
     def hardware_trouble(module_id: str) -> dict:
-        """While the hardware helper runs: whether the module's direct access is paused for 30 minutes ("paused") and
-        which of its inputs are ignored for firing too often ("noisy": their names), from what the box shows."""
+        """While the hardware helper runs: whether the module's direct access is paused for 30 minutes ("paused"),
+        which of its inputs are ignored for firing too often ("noisy": their names) and which of its I2C devices are
+        waiting their turn on the shared bus ("sharing": their names; "sharing_text": the box's words for each, which
+        say whether it used its own tenth or the bus is shared), from what the box shows."""
         import sys
         if "bongo.hardware.service" not in sys.modules:
             return {}
         given = hardware_box().get("given") or {}
         mine = {k.split("/", 1)[1]: v for k, v in given.items() if k.split("/", 1)[0] == module_id and isinstance(v, dict)}
         return {"paused": any(v.get("trouble") == "paused" for v in mine.values()),
-                "noisy": sorted(n for n, v in mine.items() if v.get("trouble") == "noisy")}
+                "noisy": sorted(n for n, v in mine.items() if v.get("trouble") == "noisy"),
+                "sharing": sorted(n for n, v in mine.items() if v.get("trouble") == "sharing"),
+                "sharing_text": {n: v.get("state_text", "") for n, v in mine.items() if v.get("trouble") == "sharing"}}
 
     def module_card(module_id):
         from bongo import abilities

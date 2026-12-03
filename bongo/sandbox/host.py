@@ -144,17 +144,23 @@ def home_connect(timeout: float = 5.0):
 # installed module whose owner agreed to its direct access, and only while Hardware runs ("hardware" in the spec;
 # "hardware_off" while it is off). Switching Hardware on or off restarts such a module's process (service.py), so the
 # socket it has is always the one that is there.
+# From the task's ``stop`` (step 9b's choice): one I2C call, with the usual 1 s deadline, so a sensor can be told to
+# stop measuring or sleep (an SCD40 left measuring refuses the next "start"); inputs are not read from there.
 HW_WAIT = 3.0                 # s for the broker's answer (it allows a call 1 s; the rest is the trip)
-_hw = {"open": False, "sock": None, "reader": None, "asked": 0}
+I2C_CALL = 1.0                # s a transaction may take (the broker holds it to this too)
+STOP_CALLS = 1                # I2C calls from ``stop``, at most
+_hw = {"open": False, "sock": None, "reader": None, "asked": 0, "stop_left": 0}
 
 
-def _hw_refusal() -> tuple[str, str] | None:
+def _hw_refusal(op: str = "") -> tuple[str, str] | None:
     """Why a call can't be made at all, or None: (reason, words)."""
     trial = SPEC is not None and str(SPEC.get("id", "")).startswith("try-")   # (addons.TRIAL_PREFIX: the import's test screen)
     if SPEC is None or trial:
         return "preview", "not on a preview"
-    if not _hw["open"]:
+    if not _hw["open"] or (_hw["open"] == "stop" and op != "i2c"):
         return "screen", "only from a background task"
+    if _hw["open"] == "stop" and _hw["stop_left"] <= 0:
+        return "stop", "one I2C call from stop, at most"
     if SPEC.get("hardware_off"):
         return "off", "hardware is off"
     if not SPEC.get("hardware"):
@@ -200,15 +206,25 @@ def _hw_exchange(msg: dict) -> dict:
             return reply
 
 
-def hardware_call(op: str, name: str) -> dict:
-    """One request to the broker for the module's device ``name``: the reply (``value`` or ``events``), or
-    ``HardwareError``. Reconnects once if the connection it had has gone (the broker closes an idle one)."""
+def hardware_call(op: str, name: str, write: bytes = b"", read: int = 0) -> dict:
+    """One request to the broker for the module's device ``name``: the reply (``value``, ``events`` or, for "i2c",
+    ``data``: the ``read`` bytes read), or ``HardwareError``. Reconnects once if the connection it had has gone (the
+    broker closes an idle one). ``write``/``read`` are checked by ``bongo.module.I2CDevice`` first."""
     from bongo.module import HardwareError
-    if why := _hw_refusal():
+    if why := _hw_refusal(op):
         raise HardwareError(*why)
     from bongo.hardware import wire as hw_wire
     if not isinstance(name, str) or not hw_wire.NAME.fullmatch(name):   # (off the wire's rules: the broker would hang up)
         raise HardwareError("refused")
+    if op == "i2c":
+        if (not isinstance(write, bytes) or len(write) > hw_wire.MOST_WRITE or not isinstance(read, int)
+                or isinstance(read, bool) or not 0 <= read <= hw_wire.MOST_READ or not (write or read)):
+            raise HardwareError("refused")
+        msg = {"op": "i2c", "dev": name, "write": write.hex(), "read": read, "timeout": I2C_CALL}
+    else:
+        msg = {"op": op, "pin": name}
+    if _hw["open"] == "stop":
+        _hw["stop_left"] -= 1
     unavailable = HardwareError("unavailable", hw_wire.REASONS["unavailable"])
     reply = None
     for attempt in (0, 1):
@@ -216,7 +232,7 @@ def hardware_call(op: str, name: str) -> dict:
         try:
             if fresh:
                 _hw_connect()
-            reply = _hw_exchange({"op": op, "pin": name})
+            reply = _hw_exchange(msg)
             break
         except HardwareError:
             raise
@@ -230,6 +246,11 @@ def hardware_call(op: str, name: str) -> dict:
     if reply.get("ok") is not True:
         reason = reply.get("reason") if reply.get("reason") in hw_wire.REASONS else "unavailable"
         raise HardwareError(reason, hw_wire.REASONS[reason])
+    if op == "i2c":
+        data = reply.get("data")
+        if not isinstance(data, str) or len(data) != 2 * read or not hw_wire.HEX.fullmatch(data):
+            raise unavailable                    # (not what was asked for: never handed on as if it were)
+        return {"data": bytes.fromhex(data)}
     if op == "gpio_value":
         value = reply.get("value")
         return {"value": value if value in (0, 1) and not isinstance(value, bool) else 0}
@@ -279,10 +300,15 @@ class _Task:
         self.module, self.task, self.panel, self.given = module, None, None, None
 
     def stop(self) -> None:
-        """Its ``Background.stop``, once, if it was started (asks of the panel made there go nowhere)."""
+        """Its ``Background.stop``, once, if it was started (asks of the panel made there go nowhere). One I2C call
+        may be made from it (``STOP_CALLS``), nothing else of its hardware."""
         task, self.task = self.task, None
         if task is not None:
-            task.stop()
+            _hw["open"], _hw["stop_left"] = "stop", STOP_CALLS
+            try:
+                task.stop()
+            finally:
+                _hw["open"], _hw["stop_left"] = False, 0
 
     def tick(self, msg: dict) -> dict:
         global SETTINGS

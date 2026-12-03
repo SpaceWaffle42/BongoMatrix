@@ -218,7 +218,7 @@ export function hardwareBox() {
 
   const givenPart = () => {
     if (!data.given.length) return null;
-    const kind = (a) => (a.kind === 'button' ? 'button' : 'direct access');
+    const kind = (a) => (a.kind === 'button' ? 'button' : a.kind === 'i2c' ? 'direct access (experimental)' : 'direct access');
     // nothing is checked before the helper (step 7): a plain dot, unless the Matrix says how it is, and amber for a
     // pin this panel's wiring doesn't offer
     const offered = new Set((data.gpio?.pins || []).map((p) => p.gpio));
@@ -299,7 +299,7 @@ export function hardwareControl(f, id, changed, moduleId = null) {
   sel.onchange = () => { say(); changed(); };
   say();
   const el = h('div', { class: 'field-col' },
-    h('span', { class: 'row gap-s wrap' }, h('label', { for: id }, `${f.label}: address`), h('span', { class: 'tag amber hw-tag-s' }, 'Direct access')),
+    h('span', { class: 'row gap-s wrap' }, h('label', { for: id }, `${f.label}: address`), h('span', { class: 'tag amber hw-tag-s' }, 'Direct access · experimental')),
     sel, warn, h('span', { class: 'tiny muted' }, 'It can read this one device and change its settings, nothing else on the bus.'));
   return { el, value: () => (sel.value === '' ? null : sel.value), wide: true };
 }
@@ -334,6 +334,12 @@ export function cardHardwareNote(hw, asked) {
     const which = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]} are` : `${labels[0]} is`;
     return h('p', { class: 'small flush row gap-s', style: 'align-items:flex-start', 'data-hw': 'noisy' }, h('span', { class: 'dot warn', 'aria-hidden': 'true', style: 'margin-top:6px' }),
       h('span', null, `Too noisy: ${which} changing over 200 times a second, so ${labels.length > 1 ? 'they are' : 'it is'} ignored for 10 seconds. Check the wiring: a loose wire, or an input with no pull-up or pull-down, can do this.`));
+  }
+  if (hw.sharing?.length) {   // (an I2C device whose requests wait their turn: its tenth of the bus, or all modules' quarter)
+    // (the box's own words for each: "waiting its turn: it used its tenth of the bus" or "...: the bus is shared...")
+    const said = hw.sharing.map((n) => `${(hw.asked?.i2c || []).find((d) => d.name === n)?.label || n} is ${hw.sharing_text?.[n] || 'waiting its turn'}.`);
+    return h('p', { class: 'small flush row gap-s muted', style: 'align-items:flex-start', 'data-hw': 'sharing' }, h('span', { class: 'dot', 'aria-hidden': 'true', style: 'margin-top:6px' }),
+      h('span', null, `${said.join(' ')} Some of its requests are told “too many requests” or “the bus is busy” until then. Experimental.`));
   }
   return null;
 }

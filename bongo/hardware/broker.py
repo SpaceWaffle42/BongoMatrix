@@ -12,7 +12,10 @@ helper and keeps it going, and ``Broker`` is what modules talk to.
   computer, the tests): then nothing is let through unless the fake bus is in use.
 - **The limits:** 32 bytes written and 64 read per transaction, 5 transactions a second, 1 s per call, 10 % of bus
   time over 10 s per module and 25 % for all modules together, one request in flight per module, and a module that
-  keeps wedging the bus gets no raw access for 30 minutes.
+  keeps wedging the bus gets no raw access for 30 minutes. The shared sensors' own bus time counts in the 25 % too,
+  and they are never refused for it (known-kind reads go first: the modules get what is left; the helper also holds
+  a module's request back while a round of readings is on the bus). A request turned away for its share or for the
+  budget is remembered for ``WINDOW`` seconds, for the box ("waiting its turn").
 - **Level 1 (the known kinds):** the owner's shared sensors (``abilities.SENSORS``) are told to the helper with the
   grants and read every ``READ_EVERY`` seconds, outside the modules' budgets (known-kind reads go first); which sensor
   each module reads for each kind is ``abilities.reading_routes``. A button's press comes from the helper already
@@ -92,6 +95,7 @@ class Supervisor:
         self.enforced = jail.can_shut_in() if enforced is None else enforced
         self.on_push = on_push or (lambda msg: None)
         self.on_configured = on_configured or (lambda reply: None)
+        self.on_bus_time = lambda took: None   # (the shared sensors' bus time: the broker counts it in the global budget)
         self.state, self.reason = "starting", ""
         self.ready: dict = {}
         self.bus = "ok"
@@ -300,6 +304,8 @@ class Supervisor:
             return
         reply = self.ask({"op": "readings"}, READ_WAIT)
         now = time.monotonic()
+        if reply.get("took"):
+            self.on_bus_time(min(float(reply["took"]), READ_WAIT))
         if not reply.get("ok"):
             for s in self.sensors:
                 had = self.readings.get(s["id"]) or {}
@@ -418,8 +424,23 @@ class Broker:
         self.open_all = 0
         self.on_press = lambda module, name: None   # a button's press (``service`` routes it)
         self.answered: dict = {}              # (module, name) -> the last direct I2C request's outcome: True / False
+        self.waited: dict = {}                # (module, name) -> (monotonic s, "share" | "budget"): turned away to share the bus
         supervisor.on_push = self.pushed
         supervisor.on_configured = self.configured
+        supervisor.on_bus_time = self.sensors_used
+
+    def sensors_used(self, took: float) -> None:
+        """The shared sensors' bus time (a round of readings): counted in the global budget, never refused."""
+        now = time.monotonic()
+        with self.lock:
+            _recent(self.global_time, WINDOW, now)
+            self.global_time.append((now, max(0.0, float(took))))
+
+    def waiting_turn(self, module: str, name: str, now: float | None = None) -> str | None:
+        """"share" or "budget" if the module's device was turned away to share the bus within the last ``WINDOW`` s."""
+        got = self.waited.get((module, name))
+        now = time.monotonic() if now is None else now
+        return got[1] if got and now - got[0] < WINDOW else None
 
     # -- from the helper ------------------------------------------------------------------------------------------
     def configured(self, reply: dict) -> None:
@@ -607,9 +628,13 @@ class Broker:
         with self.lock:
             _recent(self.global_time, WINDOW, now)
             used_all = sum(t for _, t in self.global_time)
-        if len(account.calls) >= RATE or sum(t for _, t in account.bus_time) >= SHARE * WINDOW:
+        if len(account.calls) >= RATE:
             return wire.failure(msg["id"], "too fast")
-        if used_all >= BUDGET * WINDOW:
+        if sum(t for _, t in account.bus_time) >= SHARE * WINDOW:
+            self.waited[(module, grant["name"])] = (now, "share")
+            return wire.failure(msg["id"], "too fast")
+        if used_all >= BUDGET * WINDOW:        # (the shared sensors' reads are in it, and are never refused: they go first)
+            self.waited[(module, grant["name"])] = (now, "budget")
             return wire.failure(msg["id"], "busy")
         account.calls.append(now)
         timeout = max(MIN_CALL, min(CALL, float(msg["timeout"]) or CALL))
@@ -635,6 +660,8 @@ class Broker:
             out["reason"] = reply.get("reason", "unavailable")
         if out["ok"] or out["reason"] in ("no answer", "timed out"):
             self.answered[(module, grant["name"])] = out["ok"]       # (the box: "answering" or not)
+        if out["ok"]:
+            self.waited.pop((module, grant["name"]), None)
         return out
 
     def _gpio(self, module: str, account: _Account, grant, msg: dict) -> dict:
