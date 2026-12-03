@@ -884,3 +884,28 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .hw-tick.off { opacity: .55; cursor: not-allowed; }
 .hw-stress { color: var(--amber-hover); font-weight: 600; }
 .tag.hw-tag-s { margin-left: 0; font-size: 11px; }
+
+/* An imported module's own page (/m/<id>, js/modframe.js): its sealed frame fills the window under the top bar */
+body[data-route^="/m/"] { overflow: hidden; }
+body[data-route^="/m/"] .shell { height: 100vh; height: 100dvh; min-height: 0; }
+body[data-route^="/m/"] .body { min-height: 0; }
+body[data-route^="/m/"] .view { padding: 12px 20px 16px; max-width: none; gap: 0; display: flex; min-height: 0; }
+.modframe { flex: 1; gap: 8px; min-height: 0; display: flex; flex-direction: column; }
+.modframe-bar { align-items: center; flex-wrap: wrap; min-height: 36px; }
+.modframe-title { margin: 0; }
+.modframe-note:empty { display: none; }
+.modframe-box { flex: 1; min-height: 0; display: flex; border: 1px solid var(--line-3); background: var(--page); }
+.modframe-frame { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; display: block; background: var(--page); }
+@media (max-width: 719.98px) {
+  body[data-route^="/m/"] .view { padding: 8px 8px calc(74px + env(safe-area-inset-bottom)); }
+  .modframe-bar .btn span:not(.ico) { display: none; }   /* (the arrow alone: its name is its label) */
+}
+@media (orientation: landscape) and (max-height: 520px) {   /* a phone on its side: no menus, so the page has the width */
+  body[data-route^="/m/"] .topbar, body[data-route^="/m/"] .sidenav, body[data-route^="/m/"] .tabbar { display: none; }
+  body[data-route^="/m/"] .view { padding: 4px max(8px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+  body[data-route^="/m/"] .modframe { gap: 4px; }
+  body[data-route^="/m/"] .modframe-bar { min-height: 28px; }
+  body[data-route^="/m/"] .modframe-bar .btn { min-height: 28px; padding: 2px 8px; }
+  body[data-route^="/m/"] .modframe-title { font-size: 14px; }
+  body[data-route^="/m/"] .modframe-box { border: 0; }
+}

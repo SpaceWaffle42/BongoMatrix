@@ -616,8 +616,16 @@ function modulesCard() {
       m.imported ? h('span', { class: 'tag amber' }, 'Imported') : null),
     m.description ? h('span', { class: 'muted small' }, m.description) : null, status,
     ...(m.imported && info ? importedMore(m, info, changed, (id, name, opts) => importer.update(id, name, opts)) : []),
-    pageLink(m, () => !r.classList.contains('off'))));
+    pageLink(m, () => !r.classList.contains('off')), ownPage(m, info)));
     return r;
+  };
+  /** An imported module's own page on the dashboard (bongo/pages.py: "abilities": "page"): "Open <title>". It goes
+   *  to /m/<id>, which says so if the module is off. */
+  const ownPage = (m, info) => {
+    const page = info?.page;
+    if (!m.imported || !page || typeof page.title !== 'string' || !/^\/m\/[a-z][a-z0-9_]{1,31}$/.test(page.path || '')) return null;
+    return h('div', { class: 'module-page row gap-s wrap' },
+      h('a', { class: 'btn small-btn', href: href(page.path), 'data-route': page.path }, `Open ${page.title}`, icon('right')));
   };
   /** A module that has a settings page of its own (Module.settings_page): a button to it, and a line from the page's
    *  own script (the pet's name). The button stays when the module is off: other screens may still use what it holds. */

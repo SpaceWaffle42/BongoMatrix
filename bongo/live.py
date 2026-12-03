@@ -56,6 +56,9 @@ class Live:
         self._brightness_given = False      # ...unless whoever set it gave its end (kept whatever the settings say)
         self.level: int | None = None       # the brightness the player has the panel at, or gliding to (by hand or not)
         self.staying = False        # the screen on now says it is live, so it keeps the panel past its time (Style.stay)
+        self.private = False        # the screen on now is for the panel only (Style.private): the status names only its
+        #                             module and look, and the web gets a stand-in picture (bongo/player.py)
+        self.next_private = False   # ...and the one after it, as its class says
         self.stays: dict = {}       # module -> [(when, seconds kept)]: what each has had of its allowance (bongo/player.py)
         self.pushes: collections.deque = collections.deque(maxlen=5)
         self.overlay = None         # callable(frame) -> frame, e.g. the pairing PIN
@@ -255,13 +258,17 @@ class Live:
             entry, upcoming, started, index = self.entry, self.upcoming, self.started, self.index
         until = self.sleep_until  # read once: the player may clear it meanwhile
         by_hand, hand_until = self.brightness, self.brightness_until
-        def describe(e):
+        private = self.private
+
+        def describe(e, secret=False):
             if e is None:
                 return None
             told = {k: v for k, v in asdict(e).items() if k != "enabled"}
+            if secret:                # (Style.private: only which module and look, never what it was given)
+                told = {**told, "settings": {}, "private": True}
             return self.mask(told) if self.mask else told
         return {
-            "entry": describe(entry), "next": describe(upcoming), "index": index,
+            "entry": describe(entry, private), "next": describe(upcoming, self.next_private), "index": index,
             "elapsed": round(time.time() - started, 1) if entry else 0,
             "paused": self.paused, "brightness": by_hand,
             # brightness_until: when the one set by hand ends by itself; level: what the panel is at, by hand or not

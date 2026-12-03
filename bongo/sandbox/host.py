@@ -6,11 +6,17 @@ It answers, over stdin/stdout (``wire.py``):
     {"op": "create", "style", "settings", "ctx"}        -> {"h": handle}
     {"op": "render", "h", "now", "hand_over_at", "readings"?}   -> {"finished": bool, "busy": bool} + the frame's RGB bytes
     {"op": "press", "h", "name"}                                -> one of its real buttons, on the panel now (Style.press)
-    {"op": "tick", "now", "settings", "panel", "refused", "readings"?, "presses"?}
-                                                                -> {"every", "status", "commands"}: its background task
+    {"op": "tick", "now", "settings", "panel", "refused", "area", "readings"?, "presses"?, "pages"?}
+                                                                -> {"every", "status", "commands", "page"}: its background task
+    {"op": "page", "settings", "panel", "area", "pages"}      -> {"status", "commands", "page"}: its page on the dashboard
     {"op": "close", "h"}  /  {"op": "bye"}
-(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.
-"readings": the known kinds it may read, ``Context.reading``; "presses": its buttons' presses while off the panel.)
+(A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel; and
+"private": bool, its ``Style.private``: what it draws is for the panel only. "readings": the known kinds it may read,
+``Context.reading``; "presses": its buttons' presses while off the panel. A pop-up's ``data`` goes in "ctx" as
+"popup": ``Context.popup``. "area": the module area's size, the safe area and, if it asked, the Matrix's web address
+(``Panel.size``, ``Panel.safe_area``, ``Panel.address``). "pages": what its pages on the dashboard did since the last
+call, oldest first: [{"kind": "opened" | "closed" | "message", "sender": {"device", "name"}, "data"?}], handed to
+``Background.page_opened`` / ``page_closed`` / ``page_message``; "page" in the answer: what it sent them, ``Page.send``.)
 Direct access to hardware (``Background.hw``) goes from here straight to the hardware broker's socket, not over stdin:
 ``hardware_call``.
 """
@@ -29,6 +35,7 @@ from bongo.sandbox import wire
 
 MOST_SCREENS = 24   # style instances kept at once; the oldest goes when another starts
 MOST_PRESSES = 16   # presses passed to a background task at one tick
+MOST_PAGE_EVENTS = 64   # page events handed to a background task in one call (the Matrix sends no more than this)
 
 
 def _plain(value):
@@ -62,6 +69,8 @@ def describe(module) -> dict:
         styles[str(name)] = {"defaults": _plain(cls.defaults), "choices": _plain(cls.choices), "limits": _plain(cls.limits),
                              "swatches": _plain(cls.swatches), "basic": _plain(cls.basic), "group": cls.group,
                              "fps": max(1, min(60, int(cls.fps))),
+                             # only ever a pop-up (never offered for the playlist); for the panel only (bongo/popups.py)
+                             "popup_only": getattr(cls, "popup_only", False) is True, "private": _private(cls),
                              "secrets": [str(n) for n in getattr(cls, "secrets", ())]}   # (never put in a backup)
     from bongo.schema import actions
 
@@ -73,6 +82,42 @@ def describe(module) -> dict:
             "choice_names": _plain(module.choice_names), "help": _plain(module.help), "styles": styles,
             "secrets": [str(n) for n in getattr(module, "secrets", ())],
             "background": None if background is None else {"every": _every(background.every)}}
+
+
+WITHHELD = "(details withheld: a private look)"   # (the Matrix keeps such a look off the web: bongo/sandbox/remote.py)
+
+
+def _private(style) -> bool:
+    """A style's ``private``, never raising (a broken one counts as private: kept off the web)."""
+    try:
+        return bool(getattr(style, "private", False))
+    except Exception:
+        return True
+
+
+def _withheld(module, op, msg: dict, error: BaseException, screens: dict) -> bool:
+    """Whether what went wrong is about a private look (Style.private), so its words stay out of the log: a screen
+    that says so, or, for one that failed while starting, its class, a pop-up (its ``data``), or what its setup had
+    set on the instance before it raised."""
+    if op in ("render", "act", "press"):
+        return _private(screens.get(msg.get("h")))
+    if op != "create":
+        return False
+    ctx = msg.get("ctx") if isinstance(msg.get("ctx"), dict) else {}
+    if ctx.get("popup") is not None:
+        return True                                  # (a pop-up's data: never in the log, whatever its look says)
+    styles = getattr(module, "styles", {}) or {}
+    cls = styles.get(msg.get("style")) if isinstance(msg.get("style"), str) else None
+    if cls is not None and (_private(cls) or getattr(cls, "popup_only", False) is True):
+        return True
+    from bongo.module import Style
+    tb = error.__traceback__
+    while tb is not None:                            # the instance its setup was making, as far as it got
+        made = tb.tb_frame.f_locals.get("self")
+        if isinstance(made, Style) and _private(made):
+            return True
+        tb = tb.tb_next
+    return False
 
 
 def _every(value) -> float:
@@ -290,7 +335,8 @@ def context(info: dict):
     return Context(width=int(info.get("width", 64)), height=int(info.get("height", 32)),
                    tz=ZoneInfo(info["tz"]) if info.get("tz") else None, rng=random.Random(info.get("seed")),
                    home=info.get("home"), calendar=info.get("calendar"), preview=bool(info.get("preview")),
-                   module_settings=dict(SETTINGS), readings=clean_readings(info.get("readings")))
+                   module_settings=dict(SETTINGS), readings=clean_readings(info.get("readings")),
+                   popup=info["popup"] if isinstance(info.get("popup"), dict) else None)
 
 
 class _Task:
@@ -310,42 +356,125 @@ class _Task:
             finally:
                 _hw["open"], _hw["stop_left"] = False, 0
 
-    def tick(self, msg: dict) -> dict:
+    def _started(self, msg: dict):
+        """The task, started (its first call) or told its settings changed, and its panel brought up to date."""
         global SETTINGS
-        from bongo.module import Panel, clean_readings
+        from bongo.module import Panel
 
         if self.module.background is None:
             raise ValueError("MODULE has no background task")
         settings = msg.get("settings") if isinstance(msg.get("settings"), dict) else {}
         changed, self.given = settings != self.given, settings   # (not SETTINGS: a screen may have been handed the new ones first)
         SETTINGS = settings
+        if self.task is None:
+            panel = Panel()
+            _area(panel, msg.get("area"))
+            panel.status = msg.get("panel")
+            task = self.module.background(dict(settings), panel)
+            task.start()
+            self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
+        elif changed:
+            self.task.settings = dict(settings)
+            self.task.settings_changed()
+        if "panel" in msg:
+            self.panel.status = msg.get("panel")
+        _area(self.panel, msg.get("area"))
+        return self.task, self.panel
+
+    def tick(self, msg: dict) -> dict:
+        from bongo.module import clean_readings
+
         _hw["open"] = True                            # (its devices may be used from here: the background task only)
+        task = panel = None
         try:
-            if self.task is None:
-                panel = Panel()
-                task = self.module.background(dict(settings), panel)
-                task.start()
-                self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
-            elif changed:
-                self.task.settings = dict(settings)
-                self.task.settings_changed()
-            task, panel = self.task, self.panel
-            panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
-            task._readings = clean_readings(msg.get("readings"))
-            now = dt.datetime.fromisoformat(msg["now"])
-            presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
             try:
+                task, panel = self._started(msg)
+                panel.refused = list(msg.get("refused") or [])
+                task._readings = clean_readings(msg.get("readings"))
+                now = dt.datetime.fromisoformat(msg["now"])
+                presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
                 for name in presses[:MOST_PRESSES]:   # (its buttons, pressed while none of its screens was on the panel)
                     if isinstance(name, str):
                         task.press(name)
+                _pages(task, msg.get("pages"))
                 task.tick(now)
             finally:
-                asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
+                asked, sent = _taken(task, panel)   # what it asked for before failing still counts for nothing
         finally:
             _hw["open"] = False
         status = getattr(task, "_status", None)
         return {"ok": True, "every": _every(task.every), "status": status if isinstance(status, dict) else None,
-                "commands": _plain(asked)}
+                "commands": _plain(asked), "page": sent}
+
+    def page(self, msg: dict) -> dict:
+        """What its pages on the dashboard did (``Background.page_opened`` / ``page_closed`` / ``page_message``), between
+        ticks. Its devices may be used from here too: it is the background task."""
+        _hw["open"] = True
+        task = panel = None
+        try:
+            try:
+                task, panel = self._started(msg)
+                _pages(task, msg.get("pages"))
+            finally:
+                asked, sent = _taken(task, panel)
+        finally:
+            _hw["open"] = False
+        status = getattr(task, "_status", None)
+        return {"ok": True, "status": status if isinstance(status, dict) else None, "commands": _plain(asked), "page": sent}
+
+
+def _area(panel, area) -> None:
+    """The module area's size, the safe area and (if it asked) the Matrix's web address, as the Matrix gave them."""
+    if not isinstance(area, dict):
+        return
+    size = area.get("size")
+    if (isinstance(size, list) and len(size) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 4096 for v in size)):
+        panel.size = (size[0], size[1])
+    if isinstance(area.get("safe_area"), dict):
+        panel.safe_area = {k: v for k, v in area["safe_area"].items()
+                           if k in ("top", "right", "bottom", "left", "panel_width", "panel_height")
+                           and isinstance(v, int) and not isinstance(v, bool)}
+    address = area.get("address")
+    panel.address = address if isinstance(address, str) and len(address) <= 253 else ""
+
+
+def _pages(task, events) -> None:
+    """Its pages' events, in order, to its hooks. One that raises is printed (the Matrix's log) and the rest go on."""
+    if not isinstance(events, list):
+        return
+    for event in events[:MOST_PAGE_EVENTS]:
+        if not isinstance(event, dict) or not isinstance(event.get("sender"), dict):
+            continue
+        sender = {"device": str(event["sender"].get("device", "")), "name": str(event["sender"].get("name", ""))}
+        kind = event.get("kind")
+        try:
+            if kind == "opened":
+                task.page_opened(sender)
+            elif kind == "closed":
+                task.page_closed(sender)
+            elif kind == "message":
+                task.page_message(sender, event.get("data"))
+        except Exception:  # noqa: BLE001 - one bad message from a page must not stop the others, nor the tick
+            traceback.print_exc(file=sys.stderr)
+
+
+def _taken(task, panel) -> tuple[list, list]:
+    """What the task asked of the panel and sent to its pages in this call (both emptied for the next)."""
+    asked, sent = [], []
+    if panel is not None:
+        asked, panel._asked = panel._asked, []
+    page = getattr(task, "page", None)
+    out = getattr(page, "_out", None)
+    if isinstance(out, list):
+        import json
+        for m in out[:64]:
+            try:   # (only what crosses as JSON: whatever was put there round ``Page.send``)
+                sent.append(json.loads(json.dumps(m, allow_nan=False)) if isinstance(m, dict) else None)
+            except (TypeError, ValueError, RecursionError):
+                pass
+        sent, page._out = [m for m in sent if m is not None], []
+    return asked, sent
 
 
 class _Numbered:
@@ -384,7 +513,7 @@ def serve(module, stdin, out) -> None:
                 while len(screens) > MOST_SCREENS:
                     oldest = next(iter(screens))
                     screens.pop(oldest), zones.pop(oldest)
-                stdout.send({"ok": True, "h": count, "fps": style.fps})
+                stdout.send({"ok": True, "h": count, "fps": style.fps, "private": _private(style)})   # (as setup left it)
             elif op == "render":
                 style = screens[msg["h"]]
                 now = dt.datetime.fromisoformat(msg["now"])
@@ -406,7 +535,8 @@ def serve(module, stdin, out) -> None:
                     stay = bool(getattr(style, "stay", False))   # (Style.stay: something is live, keep the panel)
                 except Exception:
                     stay = False
-                stdout.send({"ok": True, "finished": bool(style.finished), "busy": busy, "stay": stay}, img.convert("RGB").tobytes())
+                stdout.send({"ok": True, "finished": bool(style.finished), "busy": busy, "stay": stay, "private": _private(style)},
+                            img.convert("RGB").tobytes())
             elif op == "act":
                 if msg.get("name") in module.actions:
                     screens[msg["h"]].act(msg["name"])
@@ -417,6 +547,8 @@ def serve(module, stdin, out) -> None:
                 stdout.send({"ok": True})
             elif op == "tick":
                 stdout.send(task.tick(msg))
+            elif op == "page":
+                stdout.send(task.page(msg))
             elif op == "stop":
                 task.stop()
                 stdout.send({"ok": True})
@@ -426,6 +558,11 @@ def serve(module, stdin, out) -> None:
             else:
                 stdout.send({"ok": False, "error": f"unknown request {op!r}"})
         except Exception as error:  # noqa: BLE001 - the module's mistake goes back to the Matrix, which logs it
+            if _withheld(module, op, msg, error, screens):
+                # a private look (Style.private): its words may be in the error, so only the kind of error is said
+                print(f"{type(error).__name__} in a private look (details withheld)", file=sys.stderr)
+                stdout.send({"ok": False, "error": f"{type(error).__name__} {WITHHELD}"})
+                continue
             traceback.print_exc(file=sys.stderr)
             stdout.send({"ok": False, "error": f"{type(error).__name__}: {error}"[:500]})
 

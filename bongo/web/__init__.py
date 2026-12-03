@@ -29,7 +29,7 @@ from werkzeug.exceptions import HTTPException
 
 from bongo import version_label
 from bongo import animator, config as cfg, logo, net, netname, pets, sprite_preview, update
-from bongo import addons, events, media, places, private, standins
+from bongo import addons, events, media, pages, places, popups, private, standins
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
@@ -1432,10 +1432,13 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         raw = abilities.raw_asked(job.manifest.get("abilities"))
         if raw and data.get("raw_access") is not True:   # the second tick (hardware-scoping.md, section 6)
             return jsonify(error=abilities.raw_refusal(job.manifest.get("abilities"))), 422
+        if (tick := job.page_tick()) and data.get("page_access") is not True:   # its page's second tick
+            return jsonify(error=f"Tick “{tick.split('. ')[0]}” first."), 422
         updating = job.manifest["id"] in modules
         who = (pairing.check(request.cookies.get(COOKIE)) or {}).get("name")
         try:
-            info = addons.install(job.token, modules, raw_access=bool(raw) and data.get("raw_access") is True, by=who)
+            info = addons.install(job.token, modules, raw_access=bool(raw) and data.get("raw_access") is True, by=who,
+                                  page_access=data.get("page_access") is True)
         except addons.ImportProblem as error:
             return jsonify(error=str(error)), 409
         finally:
@@ -1459,6 +1462,127 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             abort(404, "no such module")
         preview_style.cache_clear()
         return jsonify(addon_list())
+
+    # -- a module's own page (bongo/pages.py): /m/<id> on the dashboard, in a sealed frame, for paired browsers --------
+    def page_of(module_id: str) -> tuple[dict, dict]:
+        """(what is installed of it, its "page" ability) for an imported module with a page; 404 otherwise."""
+        info = addons.installed().get(module_id) if addons.ID.fullmatch(module_id or "") else None
+        page = ((info or {}).get("abilities") or {}).get("page") if isinstance(info, dict) else None
+        if not page:
+            abort(404, "That module has no page")
+        if pages.refused(info):        # (a module with a page may keep no secrets, nor reach the home network or hardware)
+            abort(409, "Its page is refused: " + pages.refused(info))
+        return info, page
+
+    def page_running(module_id: str) -> bool:
+        return module_id in modules and module_id not in cfg.modules_off(load())
+
+    @app.get("/api/pages/<module_id>")
+    def module_page(module_id):
+        info, page = page_of(module_id)
+        return jsonify(id=module_id, name=info.get("name") or module_id, title=page["title"], on=page_running(module_id))
+
+    @app.get("/api/pages/<module_id>/frame")
+    def module_page_frame(module_id):
+        """The page's own file, for the dashboard's frame only: sandboxed by its headers (pages.CSP) whoever opens it."""
+        try:
+            _, page = page_of(module_id)
+            base = (addons.folder() / module_id).resolve()
+            path = base / page["file"]
+            try:
+                if path.is_symlink() or not path.resolve().is_relative_to(base) or not path.is_file():
+                    abort(404, "Its page's file is missing: import the module again")
+                data = path.read_bytes()[:pages.MOST_FILE + 1]
+            except OSError:
+                abort(404, "Its page's file couldn't be read")
+            if len(data) > pages.MOST_FILE:
+                abort(404, "Its page's file is too big")
+            response = Response(data, content_type="text/html; charset=utf-8")
+        except HTTPException as error:   # (refused or missing: the answer is sandboxed all the same)
+            response = jsonify(error=error.description)
+            response.status_code = error.code
+        response.headers.update(pages.HEADERS)
+        return response
+
+    def page_stream(first: list, opening=None, token=None):
+        """A page's connection (text/event-stream): ``first``, then what its module sends, until it closes.
+        ``opening`` opens the page (pages.Hub.open) once the stream is first read, not before: a request whose body
+        is never read (a HEAD, a client gone at once) leaves no page open, since only the stream closes it."""
+        def stream():
+            page = None
+            try:
+                yield "retry: 3000\n\n"
+                if opening is not None:
+                    try:
+                        page = opening()
+                    except pages.Full as error:
+                        first[-1:] = [{"type": "full", "text": str(error)}]   # (instead of its hello)
+                    else:
+                        first.append({**first.pop(), "page": page.token, "me": page.sender})
+                for item in first:
+                    yield f"data: {json.dumps(item, separators=(',', ':'))}\n\n"
+                while page is not None:
+                    got = pages.HUB.wait(page, pages.HEARTBEAT)
+                    if got is None:
+                        break
+                    # still paired? Before anything is sent, and each quiet spell: unpaired meanwhile (by any route,
+                    # even the file edited by hand), the page goes, hearing nothing more
+                    if got != [{"type": "replaced"}] and pairing.check(token) is None:
+                        break
+                    if not got:
+                        yield ": still here\n\n"
+                        continue
+                    for item in got:
+                        yield f"data: {json.dumps(item, separators=(',', ':'))}\n\n"
+                    if got[-1].get("type") in ("off", "replaced"):
+                        break
+            finally:
+                if page is not None:
+                    pages.HUB.close(page)
+        response = Response(stream(), mimetype="text/event-stream")
+        response.headers.update({"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        return response
+
+    @app.get("/api/pages/<module_id>/events")
+    def module_page_events(module_id):
+        """One open page: its module hears it open (``Background.page_opened``) and close when this connection ends."""
+        if request.method != "GET":    # (Flask answers HEAD for a GET route: a HEAD reads no stream, so no page)
+            return jsonify(error="GET only"), 405
+        info, page = page_of(module_id)
+        token = request.cookies.get(COOKIE)
+        device = pairing.check(token)
+        if device is None:
+            return jsonify(error="not paired"), 401
+        if not page_running(module_id):
+            return page_stream([{"type": "off"}])
+        return page_stream([{"type": "hello", "title": page["title"]}], lambda: pages.HUB.open(module_id, device), token)
+
+    @app.post("/api/pages/<module_id>/close")
+    def module_page_close(module_id):
+        """The dashboard says one of this browser's pages has gone (sent with keepalive as the tab goes)."""
+        page_of(module_id)
+        device = pairing.check(request.cookies.get(COOKIE)) or {}
+        return jsonify(ok=pages.HUB.close_token(body().get("page"), module_id, str(device.get("id"))))
+
+    @app.post("/api/pages/<module_id>/send")
+    def module_page_send(module_id):
+        """A message from an open page to its module (bongo/pages.py has the limits). Too big or too fast: dropped,
+        and the answer says so, but it is never an error."""
+        page_of(module_id)
+        if request.content_length is None:   # (a chunked body: its size isn't known before it is read)
+            return jsonify(error="Send it with a Content-Length."), 411
+        if request.content_length > pages.MOST_IN + 512:
+            return jsonify(ok=True, dropped="size"), 202
+        request.max_content_length = pages.MOST_IN + 512
+        data = body()
+        device = pairing.check(request.cookies.get(COOKIE)) or {}
+        page = pages.HUB.find(data.get("page"), module_id, str(device.get("id")))
+        if page is None or "data" not in data:
+            return jsonify(error="That page has closed: open it again."), 410
+        said = pages.HUB.message(page, data["data"])
+        if said == "gone":
+            return jsonify(error="That page has closed: open it again."), 410
+        return jsonify(ok=True, **({} if said == "ok" else {"dropped": said})), 202
 
     # -- an imported module's own settings (bongo/abilities.py): a card of its own in Settings ----------------
     def hardware_headers(card: dict) -> dict:
@@ -1753,6 +1877,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             return jsonify(error="unknown module"), 404
         if addons.is_imported(modules[name]) and name in cfg.modules_off(load()):
             return jsonify(error="that module is switched off"), 409   # off means its code doesn't run at all
+        asked = request.args.get("style") or None
+        if isinstance(asked, str) and getattr(modules[name].styles.get(asked), "popup_only", False) is True:
+            return jsonify(error="that look is only ever a pop-up"), 404   # (Style.popup_only: its module shows it itself)
         try:
             settings = font_tools.renamed(json.loads(request.args.get("settings", "{}")))
             config = load()
@@ -1781,7 +1908,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         t = number(request.args.get("t", time.time()), 0, 4_102_444_800, "t")  # up to 2100
         tz = style.ctx.now().tzinfo
         with render_lock:
-            img = area.place(style.render(dt.datetime.fromtimestamp(t, tz)))
+            img = style.render(dt.datetime.fromtimestamp(t, tz))
+            if popups.is_private(style):       # (Style.private: on the panel only, a padlock here)
+                img = popups.stand_in(img.size)
+            img = area.place(img)
         out = io.BytesIO()
         img.save(out, "PNG")
         return send_file(io.BytesIO(out.getvalue()), mimetype="image/png", max_age=0)
@@ -1897,6 +2027,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         removed = pairing.remove(device_id)
         if removed:
             live.preview.unpaired(device_id)   # (its Preview on the panel, if any, ends now: not 30 s from now)
+            pages.HUB.shut_device(device_id)   # (and any module page it has open closes now)
         return jsonify(ok=removed)
 
     @app.get("/api/logs")

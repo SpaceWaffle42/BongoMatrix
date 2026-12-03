@@ -6,10 +6,14 @@ names and values (``[{"do": "sleep"}, {"do": "brightness", "value": 40}]``), the
 other way; here each one is checked against what that module was allowed, checked for sense, rate-limited so a
 broken module can't strobe the panel or flood it with messages, and then done with the same few lines the
 dashboard's own controls use (``Live``). Anything else is refused, with the reason handed back to the module.
+
+A message may ask to be shown in one of the module's own looks (``look``, given ``data``): a pop-up, bongo/popups.py.
+Messages, plain or not, are refused in the sleep hours (unless the panel was woken in them).
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import threading
 import time
@@ -25,11 +29,26 @@ LIMITS = {"sleep": (1.0, 6),   # sleep and wake together: 6 changes in ten minut
 WINDOW = 600.0
 MOST_AT_ONCE = 8                 # asks taken from one tick (bongo.module.Panel.MOST)
 MESSAGE_TEXT, MESSAGE_TITLE, MESSAGE_SECONDS = 120, 40, (3, 30)
+MESSAGE_DATA = 2048              # bytes of a pop-up's ``data``, as JSON in UTF-8 (bongo.popups.MOST_DATA: 2 KB)
+MESSAGE_DEPTH = 8                # levels of lists and objects in it, at most
 LONGEST_SLEEP = 7 * 24 * 60      # minutes: the dashboard's own longest Sleep now
 
 
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf")
+
+
+def _depth(value, most: int = 64) -> int:
+    """How deeply lists and objects nest in ``value`` (1: a flat object). Stops counting past ``most``."""
+    deepest, level, todo = 0, 0, [(value, 1)]
+    while todo:
+        item, level = todo.pop()
+        if isinstance(item, (dict, list)):
+            deepest = max(deepest, level)
+            if level > most:
+                return level
+            todo.extend((v, level + 1) for v in (item.values() if isinstance(item, dict) else item))
+    return deepest
 
 
 def _line(value, most: int) -> str:
@@ -132,7 +151,7 @@ class Controls:
             return f"this module wasn't given the {control} control"
         live, name = self.live, getattr(self.modules.get(module_id), "name", module_id)
         # checked before it counts against the limits, so a mistake doesn't use one up
-        if unknown := set(command) - {"do", *{"sleep": ("minutes",), "brightness": ("value",), "message": ("text", "title", "seconds")}.get(do, ())}:
+        if unknown := set(command) - {"do", *{"sleep": ("minutes",), "brightness": ("value",), "message": ("text", "title", "seconds", "look", "data")}.get(do, ())}:
             return f"{do} doesn't take {', '.join(sorted(map(str, unknown)))[:60]}"
         if do == "sleep":
             minutes = command.get("minutes")
@@ -151,9 +170,20 @@ class Controls:
                 return f"text: up to {MESSAGE_TEXT} characters; title: up to {MESSAGE_TITLE}"
             if not (_number(seconds) and MESSAGE_SECONDS[0] <= seconds <= MESSAGE_SECONDS[1]):
                 return f"seconds: {MESSAGE_SECONDS[0]} to {MESSAGE_SECONDS[1]}"
-            entry = self._message(_line(text, MESSAGE_TEXT), _line(title, MESSAGE_TITLE), float(seconds))
+            look, data = command.get("look"), command.get("data")
+            if why := self._look_problem(module_id, look, data):
+                return why
+            if self._sleep_hours():
+                return "the panel is in its sleep hours: no messages until they end"
+            if look is not None and self._asleep():
+                return "the panel has been put to sleep: no pop-ups until it wakes"
+            words = (_line(text, MESSAGE_TEXT), _line(title, MESSAGE_TITLE))
+            entry = self._message(*words, float(seconds))
             if entry is None:
                 return "this Matrix has no module that shows text"
+            if look is not None:              # its own look, with the plain message to fall back on (bongo/popups.py)
+                from bongo.popups import popup_entry
+                entry = popup_entry(module_id, look, float(seconds), data, entry, words[1], words[0])
         if why := self._too_often(module_id, control):
             return why
         # -- done exactly as the dashboard's own controls do it (bongo/web: /api/control, /api/push) --
@@ -182,8 +212,37 @@ class Controls:
         else:
             log.info("module %s: %s", module_id, {"sleep": "put the panel to sleep", "wake": "woke the panel", "pause": "paused the panel",
                                                  "resume": "resumed the panel", "next": "skipped to the next screen",
-                                                 "message": "showed a message"}[do])
+                                                 "message": "showed a pop-up" if command.get("look") is not None
+                                                 else "showed a message"}[do])
         return None
+
+    def _look_problem(self, module_id: str, look, data) -> str | None:
+        """What's wrong with a message's ``look`` and ``data`` (None: nothing, or neither given)."""
+        if look is None:
+            return None if data is None else "data goes with a look (one of the module's own styles)"
+        styles = getattr(self.modules.get(module_id), "styles", None) or {}
+        if not isinstance(look, str) or look not in styles:
+            return f"look: one of this module's own styles ({', '.join(sorted(map(str, styles)))[:80] or 'it has none'})"
+        if data is not None:
+            try:
+                size = (len(json.dumps(data, allow_nan=False, ensure_ascii=False).encode())
+                        if isinstance(data, dict) and _depth(data) <= MESSAGE_DEPTH else None)
+            except (TypeError, ValueError, RecursionError):
+                size = None
+            if size is None or size > MESSAGE_DATA:
+                return f"data: an object, up to {MESSAGE_DATA // 1024} KB as JSON and {MESSAGE_DEPTH} levels deep"
+        return None
+
+    def _asleep(self) -> bool:
+        """Sleep now is on (the dashboard's, or a module's)."""
+        try:
+            return bool(self.live.asleep(dt.datetime.now(dt.timezone.utc)))
+        except Exception:   # (a live without it: not asleep)
+            return False
+
+    def _sleep_hours(self) -> bool:
+        """The sleep hours (Settings > Sleep) are on now and the panel wasn't woken in them."""
+        return bool(getattr(self.live, "sleep_hours", False)) and not getattr(self.live, "awake", False)
 
     def _until_sleep_changes(self) -> float:
         """Minutes until the sleep hours next start or end; with none set, the dashboard's longest Sleep now."""

@@ -7,6 +7,8 @@ controls and the home network"). A module asks in its ``bongo-module.json``:
       "controls": ["status", "sleep", "brightness", "playback", "message"],
       "home_address": {"label": "Server address", "ports": [1883, 8883]},
       "settings": {"fields": [{"name": "password", "type": "text", "label": "Password"}], "note": "..."},
+      "page": {"file": "page.html", "title": "Drawing wall"},
+      "address": true,
       "hardware": {"readings": ["temperature"], "buttons": [{"name": "swap", "label": "Swap button"}],
                    "gpio_in": [{"name": "door", "label": "Door switch", "pull": "up", "edges": "both"}],
                    "i2c": [{"name": "co2", "label": "CO2 sensor (SCD40)", "addresses": ["0x62"]}]}
@@ -20,7 +22,11 @@ when the module names it in ``Module.secrets``, like any other secret setting: i
 every module's secrets are (bongo/private.py: ``keep``, ``saved``, ``forget``), never in that file, and never
 sent to a browser. A module with no "abilities" gets none of this and runs exactly as before.
 
-"hardware" (module API 3; hardware-scoping.md, sections 5 and 6) is experimental, untested on real hardware, and
+"page" and "address" (module API 3): a page of the module's own on the dashboard, shown kept apart in a frame to paired
+browsers only and talking only to this module's background task (bongo/pages.py, docs/MODULES.md, "A page on the
+dashboard"); and the Matrix's web address (like kitchen.local), given to its background task (``Panel.address``).
+
+"hardware" (module API 4; hardware-scoping.md, sections 5 and 6) is experimental, untested on real hardware, and
 does nothing while Settings > Device > Hardware is off. Here it is only checked, said for the review and given its
 assignment fields: each button, input and I2C device the module names gets a field of the Matrix's own on its card
 (``hardware.<name>``: the pin or the address the owner picks), never given to the module's code, and each pin and
@@ -42,7 +48,7 @@ from pathlib import Path
 
 log = logging.getLogger("bongo.abilities")
 
-KNOWN = ("background", "stay", "controls", "home_address", "settings", "hardware")
+KNOWN = ("background", "stay", "controls", "home_address", "settings", "page", "address", "hardware")
 CONTROLS = ("status", "sleep", "brightness", "playback", "message")    # (bongo/controls.py does them)
 TYPES = ("text", "bool", "int", "number", "choice")   # a field of a module's settings card, as its manifest says it
 #                                                       (a "text" one named in Module.secrets is a "secret": ``mark_secrets``)
@@ -50,8 +56,19 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,23}\Z")
 RESERVED = ("address", "port")   # the home-network address's own two fields
 MOST_FIELDS, MOST_PORTS, MOST_ROWS = 12, 4, 8
 MAX_LABEL, MAX_NOTE, MAX_TEXT, LONGEST_TEXT, MAX_STATUS = 30, 400, 100, 200, 80
-# "hardware" (module API 3): what a module may name, and how many of each
-HARDWARE_API = 3
+# "page" and "address" (module API 3; bongo/pages.py): a page of its own on the dashboard, and the Matrix's web address
+PAGE_API = 3
+PAGE_FILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}\.html\Z")   # a file at the top of the module's folder, never a path
+MAX_PAGE_TITLE = 30
+# A page runs in the owner's browser, where it can reach the internet (a browser can't fully stop it: WebRTC, which
+# Chromium lets through whatever the CSP says, and a page navigating its own frame), so anything its module knows
+# could leave that way. Hence a second tick at install, and a module with a page may keep no secrets and have no way
+# into the home network or the hardware (bongo/pages.py).
+PAGE_TICK = ("Let its page run in my browser. It can reach the internet from there, so anything this module knows "
+             "could leave that way.")
+PAGE_EXCLUDES = {"home_address": "a home-network address", "hardware": "hardware"}
+# "hardware" (module API 4): what a module may name, and how many of each
+HARDWARE_API = 4
 READINGS = ("temperature", "humidity", "pressure", "light")   # the known kinds of reading
 READING_WORDS = {"temperature": "temperature", "humidity": "humidity", "pressure": "air pressure", "light": "light level"}
 MOST_DEVICES = 4                    # buttons; and "gpio_in" inputs and "i2c" devices together (MOST_RAW)
@@ -95,7 +112,8 @@ def check(data, api=None) -> dict:
 
     if api is not None:
         if not isinstance(api, int) or isinstance(api, bool) or api < 1:
-            raise Problem('"api" must be a whole number (the module API it needs: 2 for abilities, 3 for hardware)')
+            raise Problem(f'"api" must be a whole number (the module API it needs: 2 for abilities, {PAGE_API} for a page, '
+                          f'pop-ups and private looks, {HARDWARE_API} for hardware)')
         if api > API:
             raise Newer(f"it needs a newer Matrix than this one (it was made for module API {api}; this Matrix has {API}). "
                           "Update the Matrix in Settings > Software, then import it again")
@@ -139,9 +157,66 @@ def check(data, api=None) -> dict:
                                "label": _text(home.get("label"), MAX_LABEL, '"home_address": "label"', False) or "Address"}
     if "settings" in data:
         out["settings"] = _card(data["settings"], bool(out.get("home_address")))
+    if "page" in data:
+        out["page"] = _page(data["page"], api, bool(out.get("background")))
+    if "address" in data:
+        if data["address"] is not True:
+            raise Problem('"abilities": "address" is true, or left out')
+        if api is None or api < PAGE_API:
+            raise Problem(f'"abilities": "address" needs "api": {PAGE_API} or more in the manifest')
+        if not out.get("background"):
+            raise Problem('"abilities": "address" needs "background": true (the address is given to its background task)')
+        out["address"] = True
     if "hardware" in data:
         out["hardware"] = _hardware(data["hardware"], api, bool(out.get("background")))
+    if out.get("page") and (why := page_conflict(out)):
+        raise Problem(why)
     return out
+
+
+def page_conflict(abilities: dict, secrets=()) -> str | None:
+    """Why a module with a page can't have what else it asks for, or None. Its page can reach the internet from the
+    owner's browser, so the module may keep no secrets (``Module.secrets``, a "secret" field) and may have no
+    home-network address and no hardware: nothing it could pass on that the owner didn't see on the review."""
+    asks = abilities or {}
+    if not asks.get("page"):
+        return None
+    for key, words in PAGE_EXCLUDES.items():
+        if asks.get(key):
+            return (f'"abilities": a module with a "page" can\'t also ask for "{key}" ({words}): its page can reach the '
+                    "internet from the browser it is opened in")
+    named = [str(n) for n in secrets or ()] + [f["name"] for f in (asks.get("settings") or {}).get("fields", [])
+                                              if f.get("type") == "secret"]
+    if named:
+        return (f'a module with a "page" can\'t keep secrets (it names {", ".join(sorted(set(named)))} in its secrets): '
+                "its page can reach the internet from the browser it is opened in")
+    return None
+
+
+def page_tick(new: dict, old: dict | None = None) -> str | None:
+    """The page's second tick (``PAGE_TICK``) when it is needed: a module that asks for a page, unless the version
+    installed already had one (and its tick)."""
+    if not (new or {}).get("page") or (old or {}).get("page"):
+        return None
+    return PAGE_TICK
+
+
+def _page(asked, api, background: bool) -> dict:
+    """The "page" ability, checked and tidied: {"file": "page.html", "title": "Drawing wall"}. Raises ``Problem``."""
+    if api is None or api < PAGE_API:
+        raise Problem(f'"abilities": "page" needs "api": {PAGE_API} or more in the manifest')
+    shape = '{"file": "page.html", "title": "Drawing wall"}'
+    if not isinstance(asked, dict) or set(asked) != {"file", "title"}:
+        raise Problem(f'"abilities": "page" is {shape}')
+    if not isinstance(asked["file"], str) or not PAGE_FILE.match(asked["file"]):
+        raise Problem('"abilities": "page": "file" is the name of an .html file at the top of the module\'s folder, '
+                      'like page.html (lower-case letters, digits, - and _)')
+    title = _text(asked["title"], MAX_PAGE_TITLE, '"abilities": "page": "title"')
+    if any(c in title for c in "<>&\"`"):
+        raise Problem('"abilities": "page": "title" is plain words, with no < > & " or `')
+    if not background:
+        raise Problem('"abilities": "page" needs "background": true (its page talks to the module\'s background task)')
+    return {"file": asked["file"], "title": title}
 
 
 def _hardware(asked, api, background: bool) -> dict:
@@ -413,10 +488,23 @@ def words(abilities: dict) -> list[dict]:
         "brightness": ("Change the brightness", "As if set by hand: it stays until you switch back to Auto, or with Follow daylight on "
                                                      "until the next sunrise, sunset or sleep change."),
         "playback": ("Pause, resume and skip to the next screen", ""),
-        "message": ("Show short messages on the panel", "Like Show on the Matrix: a few words, for a few seconds."),
+        "message": ("Show short messages on the panel", "A few words for a few seconds, like Show on the Matrix, or a pop-up "
+                                                        "in its own look. Never in the sleep hours."),
     }
     for name in asks.get("controls", []):
         out.append({"key": f"controls.{name}", "title": said[name][0], "detail": said[name][1]})
+    page = asks.get("page")
+    if page:
+        out.append({"key": "page", "title": f"Show a page on your dashboard ({page['title']})",
+                    "detail": "Paired phones and computers open it from its row in Settings > Modules. The page runs in "
+                              "that phone's or computer's browser and can reach the internet from there, so anything "
+                              "this module knows could leave that way. It is kept apart from the rest of the "
+                              "dashboard: it can't see your settings, your other modules or the Matrix's controls. The "
+                              "module is told the name each phone or computer was paired with, and other phones and "
+                              "computers with its page open may see yours (\"Also here: Mum\")."})
+    if asks.get("address"):
+        out.append({"key": "address", "title": "See this Matrix's web address",
+                    "detail": "The name you reach the dashboard by, like kitchen.local, so it can show it on the panel."})
     home = asks.get("home_address")
     if home:
         ports = home["ports"]

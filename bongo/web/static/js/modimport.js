@@ -280,16 +280,17 @@ export function importBox(done) {
     const install = h('button', { type: 'button', class: 'btn primary', disabled: true }, job.updating ? 'Update' : 'Install');
     // hardware (js/hardware.js): direct access needs a second tick under "I trust", always shown when it asks for any
     const hwAsked = m.abilities?.hardware, hw = job.hardware;
-    const ready = () => trust.checked && (!raw || raw.ticked());
+    const ready = () => trust.checked && (!raw || raw.ticked()) && (!pageTick || pageTick.ticked());
     const raw = secondTick(hw, hwAsked, trust, () => { install.disabled = !ready(); });
-    trust.onchange = () => { raw?.sync(); install.disabled = !ready(); };
+    const pageTick = pageSecondTick(job.page_tick, trust, () => { install.disabled = !ready(); });
+    trust.onchange = () => { raw?.sync(); pageTick?.sync(); install.disabled = !ready(); };
     install.onclick = async () => {
       install.disabled = true; saving = true;
       const updating = job.updating;
       try {
         const screens = job.styles.length > 0;
         const res = await post('/api/addons/install', { token: job.token, trust: true, author: m.author, abilities: asks.map((a) => a.key),
-          ...(raw ? { raw_access: raw.ticked() } : {}) });
+          ...(raw ? { raw_access: raw.ticked() } : {}), ...(pageTick ? { page_access: pageTick.ticked() } : {}) });
         if (mine !== run) return;
         if (queue) { queue.installed.push({ id: res.installed, name: res.name }); job = null; saving = false; next(); return; }
         job = null; run += 1; panel.hidden = true; button.setAttribute('aria-expanded', 'false');
@@ -340,6 +341,7 @@ export function importBox(done) {
       h('label', { class: 'row gap-s', for: 'import-trust', style: 'align-items:flex-start' }, trust,
         h('span', { class: 'small' }, `I trust ${m.author}${warned ? ' and where it comes from' : ''}${m.sites.length ? ' and accept the shared-service risk' : ''}. It's their code that will run${asks.length ? ', and it may do what is listed above' : ''}.`)),
       raw?.el,
+      pageTick?.el,
       h('div', { class: 'row end gap-s wrap' }, skip, install)].filter(Boolean));   // (replaceChildren would show a null as "null")
     title.focus();
   }
@@ -481,3 +483,16 @@ export const addons = (fresh = false) => {
   return mine;
 };
 export const forget = () => { cache = null; };
+
+/** A module bringing a page of its own (bongo/abilities.py PAGE_TICK): a second tick under "I trust", as for direct
+ *  access to hardware. Its page runs in the owner's browser and can reach the internet from there. */
+function pageSecondTick(words, trust, changed) {
+  if (typeof words !== 'string' || !words) return null;
+  const [first, ...rest] = words.split('. ');
+  const box = h('input', { type: 'checkbox', class: 'check', id: 'import-page', disabled: !trust.checked, onchange: changed });
+  const el = h('label', { class: 'hw-tick', for: 'import-page' }, box, h('span', { class: 'small' }, h('strong', null, `${first}.`),
+    rest.length ? ` ${rest.join('. ')}` : ''));
+  const sync = () => { box.disabled = !trust.checked; if (!trust.checked) box.checked = false; el.classList.toggle('off', !trust.checked); };
+  sync();
+  return { el, sync, ticked: () => box.checked };
+}

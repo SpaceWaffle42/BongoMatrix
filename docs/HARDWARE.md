@@ -12,7 +12,7 @@ nothing with them: a part you wire up does nothing until a module uses it.
 
 - It is **off by default**: Settings > Device > Hardware, labelled "Experimental, untested on real hardware". Off,
   nothing runs: no helper, no device reader, nothing scanned.
-- A module asks for hardware in its `bongo-module.json` under `"abilities": {"hardware": ...}`, with `"api": 3`
+- A module asks for hardware in its `bongo-module.json` under `"abilities": {"hardware": ...}`, with `"api": 4`
   (see MODULES.md, "Hardware (experimental)" and "An older Matrix"). An older Matrix refuses it at the import review.
 - **Known kinds**: readings (temperature, humidity, pressure, light) from sensors the owner sets up once and shares,
   and buttons (short presses), each button given to one module. See "Readings and buttons" below.

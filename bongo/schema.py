@@ -174,5 +174,6 @@ def describe(module) -> dict:
         "styles": {name: {**({"limits": {n: list(v) for n, v in cls.limits.items()}} if cls.limits else {}),
                           "settings": fields(cls.defaults, {**shared_choices, **cls.choices}, cls.swatches, cls.basic, getattr(cls, "secrets", ())),
                           **({"group": cls.group} if cls.group else {})}
-                   for name, cls in module.styles.items()},
+                   for name, cls in module.styles.items()
+                   if not getattr(cls, "popup_only", False)},   # (a pop-up look: never offered, bongo/popups.py)
     }

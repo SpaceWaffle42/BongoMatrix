@@ -143,10 +143,19 @@ def playlist(config: dict, modules: dict[str, Module]) -> list[Entry]:
     """Configured playlist, or one entry per module (default style) when empty. Screens of a module
     that's switched off are kept in the list but skipped, like a screen switched off on its own."""
     off = modules_off(config)
-    entries = [Entry(**{**e, "enabled": e.get("enabled", True) and e["module"] not in off})
+    entries = [Entry(**{**e, "enabled": e.get("enabled", True) and e["module"] not in off and not _popup_look(e, modules)})
                for e in config["playlist"] if isinstance(e, dict)]   # (validate() reports anything else)
     return entries or [Entry(module=m) for m, module in list(modules.items())    # (a copy: an import may change it)
-                       if m not in off and module.styles]                         # (one with no screens has nothing to play)
+                       if m not in off and module.default_style]                  # (one with no screens has nothing to play)
+
+
+def _popup_look(entry: dict, modules: dict[str, Module]) -> bool:
+    """Whether a playlist entry names a pop-up look (Style.popup_only: a hand-edited config, or a module updated since):
+    kept, but never played."""
+    module = modules.get(entry.get("module"))
+    style = entry.get("style")
+    cls = getattr(module, "styles", {}).get(style) if isinstance(style, str) and style else None
+    return getattr(cls, "popup_only", False) is True
 
 
 def hardware_enabled(config: dict) -> bool:
@@ -247,6 +256,8 @@ def _entry(where: str, raw, modules: dict[str, Module]) -> list[str]:
         modules[raw["module"]].settings_for(raw.get("style"), raw.get("settings", {}))
     except ValueError as error:
         return [f"{where}: {error}"]
+    if getattr(modules[raw["module"]]._style(raw.get("style")), "popup_only", False):   # (Style.popup_only)
+        return [f"{where}: {raw.get('style')} is a pop-up look: its module shows it by itself, never in the playlist"]
     if kept := sorted(set(raw.get("settings", {})) & set(modules[raw["module"]].secrets)):
         return [f"{where}: {kept[0]} is a secret: it is saved on its own, never with the screen"]   # (bongo/private.py)
     from bongo import standins
