@@ -1093,16 +1093,18 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def hardware_get():
         """What the Hardware box shows: the switch, the pins this panel's wiring leaves and who has each, whether I2C
         is on, what is given to modules, and how many modules ask for hardware. Off, nothing is looked at but the
-        config and the pure rules (inert when off). The helper's state ("helper"), a look for I2C devices ("scan",
-        "can_scan") and the shared sensors come with the helper and the drivers (design steps 7 and 8): until then
-        they are always None, False and []."""
+        config and the pure rules (inert when off). While the hardware helper runs (step 7), its state ("helper"),
+        whether the bus can be looked at ("can_scan") and the last look ("scan") come from it, and GPIO7-11 are
+        offered when SPI is off; the shared sensors come with the drivers (step 8)."""
         from bongo import abilities
         from bongo.hardware import rules
         config = load()
         on = cfg.hardware_enabled(config)
         panel = config.get("panel") if isinstance(config.get("panel"), dict) else {}
-        gpio = rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel", 1))
+        gpio = rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel", 1),
+                                abilities.spi_facts() if on else None)
         given = hardware_given()
+        box = hardware_box() if on else {}
         by_pin = {a["pin"]: a for a in given if "pin" in a}
         asking = sum(1 for info in addons.installed().values()
                      if isinstance(info, dict) and abilities.asks_hardware(info.get("abilities")))
@@ -1113,7 +1115,32 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                      "pins": [{"gpio": p, "header": rules.HEADER_PINS.get(p), "given": by_pin.get(p)} for p in gpio.free]},
             # only looked at while it is on: the bus's device node, never opened
             "i2c": {"on": rules.i2c_bus_present(), "bus": 1, "khz": 100, "reserved": "0x68"} if on else None,
-            "given": given, "helper": None, "can_scan": False, "scan": None, "sensors": []})
+            "given": given, "helper": box.get("helper"), "can_scan": bool(box.get("can_scan")), "scan": box.get("scan"),
+            "sensors": []})
+
+    def hardware_box() -> dict:
+        """The running helper's part of the box (bongo/hardware/service.py), or nothing while it isn't running. Never
+        imports it: it is loaded only by the display, once the panel is up and Hardware is on."""
+        import sys
+        service = sys.modules.get("bongo.hardware.service")
+        try:
+            return service.status() if service is not None else {}
+        except Exception:   # noqa: BLE001 - the box still shows the rest
+            logging.getLogger("bongo.hardware").warning("couldn't read the hardware helper's state", exc_info=True)
+            return {}
+
+    @app.post("/api/hardware/scan")
+    def hardware_scan():
+        """"Look for I2C devices": only when asked, only while Hardware is on and its helper runs. Answers with the
+        whole box, as GET /api/hardware does, with the look's result in "scan"."""
+        import sys
+        service = sys.modules.get("bongo.hardware.service")
+        if not hardware_on() or service is None or not hardware_box().get("can_scan"):
+            return jsonify(error="The hardware helper isn't running, so the bus can't be looked at now."), 409
+        found = service.scan()
+        if "error" in found:
+            return jsonify(error=f"Couldn't look: {found['error']}."), 409
+        return hardware_get()
 
     @app.get("/api/addons")
     def addons_get():

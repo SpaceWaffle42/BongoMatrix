@@ -108,7 +108,7 @@ export function hardwareBox() {
   const scanPart = () => {
     const s = data.scan;
     if (!s) return null;
-    const skipped = h('p', { class: 'muted tiny flush' }, 'Not looked at, because just reading them can change some chips: 0x30–0x37 and 0x50–0x5F. You can still type one of these in for a module.');
+    const skipped = h('p', { class: 'muted tiny flush' }, 'Not looked at, because just reading them can change some chips: 0x30–0x37 and 0x50–0x5F. A module that lists one of these can still be given it in its card.');
     if (!s.found?.length) {
       return h('div', { class: 'stack-s hw-scan-result', tabindex: '-1' }, h('div', { class: 'hw-callout' }, h('strong', null, 'Nothing found'),
         h('span', null, 'Check the wiring with the power off: 3.3 V (never 5 V), ground, SDA to header pin 3 and SCL to pin 5.')), skipped);

@@ -340,6 +340,18 @@ def raw_asked(abilities: dict) -> list[str]:
     return [item["name"] for kind in RAW for item in hw.get(kind, [])]
 
 
+def spi_facts():
+    """What the system says of SPI (``rules.read_overlay_facts``: it only looks), so GPIO7-11 can be offered while SPI
+    is off. Read only while the hardware helper runs (step 7, Hardware on), as the display reads it for the helper;
+    otherwise None, and they stay closed (inert when off: nothing is looked at)."""
+    import sys
+    service = sys.modules.get("bongo.hardware.service")
+    if getattr(service, "_running", None) is None:
+        return None
+    from bongo.hardware import rules
+    return rules.read_overlay_facts()
+
+
 def raw_tick(abilities: dict) -> str | None:
     """The second tick's words: the design's sentence whenever it asks for an I2C device, a shorter one when it
     only watches inputs, None when it asks for no raw access."""
@@ -660,7 +672,7 @@ class Store:
         others = self.assignments(but=module_id)
         if field["type"] == "gpio":
             panel = panel if isinstance(panel, dict) else {}
-            gpio = rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel", 1))
+            gpio = rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel", 1), spi_facts())
             taken = {a["pin"]: a["module_name"] for a in others if "pin" in a}
             return {"pins": [p for p in gpio.free if p not in taken], "taken": taken,
                     **({} if gpio.available else {"unavailable": gpio.reason})}
@@ -755,9 +767,9 @@ class Store:
         others = self.assignments(but=module_id)
         if field["type"] == "gpio":
             panel = panel if isinstance(panel, dict) else {}
-            # (SPI's state is told to the hardware helper by the display; not known here, so GPIO7-11 stay closed)
+            # (GPIO7-11 only while the hardware helper runs and SPI was checked to be off: ``spi_facts``)
             why = rules.gpio_refusal(value, rules.gpio_rules(panel.get("hardware_mapping"), panel.get("rows"),
-                                                             panel.get("parallel", 1)))
+                                                             panel.get("parallel", 1), spi_facts()))
             if why:
                 return why
             taken = next((a["module_name"] for a in others if a.get("pin") == value), None)
