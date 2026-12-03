@@ -13,6 +13,10 @@ helper and keeps it going, and ``Broker`` is what modules talk to.
 - **The limits:** 32 bytes written and 64 read per transaction, 5 transactions a second, 1 s per call, 10 % of bus
   time over 10 s per module and 25 % for all modules together, one request in flight per module, and a module that
   keeps wedging the bus gets no raw access for 30 minutes.
+- **Level 1 (the known kinds):** the owner's shared sensors (``abilities.SENSORS``) are told to the helper with the
+  grants and read every ``READ_EVERY`` seconds, outside the modules' budgets (known-kind reads go first); which sensor
+  each module reads for each kind is ``abilities.reading_routes``. A button's press comes from the helper already
+  debounced and goes to ``Broker.on_press`` (the owner's "Test the button" first: ``service``).
 
 Imported only while Settings > Device > Hardware is on.
 """
@@ -37,6 +41,8 @@ START_WAIT = 15.0                    # s for a new helper to say it is ready
 CHECK_EVERY = 5.0                    # s between looks at what is given (a configure when it has changed)
 DEVICES = ("gpiochip0", "i2c-1")     # the device files the helper is given (when they are there)
 UNCHECKED = "the bus couldn't be checked"   # (the helper's refusal when its "UU" check failed: not kept)
+READ_EVERY = 10.0                    # s between readings of the shared sensors
+READ_WAIT = 10.0                     # s for one round of readings (BH1750: 180 ms; the rest far less)
 
 MOST_WRITE, MOST_READ = 32, 64       # bytes per transaction
 RATE = 5                             # I2C transactions a second, per module
@@ -99,6 +105,11 @@ class Supervisor:
         self.changed = threading.Event()
         self.signature = None
         self.refused: list = []
+        self.sensors: list = []                # the shared sensors told to the helper ({"id", "driver", "address"})
+        self.sensors_refused: list = []        # [{"id", "reason"}]
+        self.routes: dict = {}                 # module -> {kind: sensor id} (abilities.reading_routes)
+        self.readings: dict = {}               # sensor id -> {"ok", "values", "reason", "good_at", "tried_at"} (monotonic)
+        self.read_now = threading.Event()
         self.thread = None
         self.configures = configure            # (the selftest's own helper is given nothing)
 
@@ -173,6 +184,7 @@ class Supervisor:
         self.signature = None
         if self.configures:
             threading.Thread(target=self._keep_configured, args=(self.proc,), daemon=True, name="hardware-configure").start()
+            threading.Thread(target=self._keep_reading, args=(self.proc,), daemon=True, name="hardware-readings").start()
 
     def _log(self, proc) -> None:
         for line in iter(proc.stderr.readline, b""):
@@ -255,19 +267,58 @@ class Supervisor:
 
     def configure(self, force: bool = False) -> dict | None:
         good, refused, panel, spi = self.wanted()
-        signature = repr((good, refused, panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel"), spi))
+        sensors, routes = shared_sensors()
+        self.routes = routes
+        signature = repr((good, refused, sensors, panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel"), spi))
         if not force and signature == self.signature:
             return None
         reply = self.ask({"op": "configure", "panel": {k: panel.get(k) for k in ("hardware_mapping", "rows", "parallel")},
-                          "spi": spi, "grants": good}, 10.0)
+                          "spi": spi, "grants": good, "sensors": sensors}, 10.0)
         if reply.get("ok"):
-            transient = any(r.get("reason") == UNCHECKED for r in reply.get("refused", []))
+            transient = any(r.get("reason") == UNCHECKED for r in reply.get("refused", []) + reply.get("sensors_refused", []))
             self.signature = None if transient else signature   # (the bus couldn't be checked: asked again at the next look)
             self.refused = refused + reply.get("refused", [])
+            self.sensors_refused = list(reply.get("sensors_refused", []))
+            refused_ids = {r["id"] for r in self.sensors_refused}
+            if [s["id"] for s in sensors if s["id"] not in refused_ids] != [s["id"] for s in self.sensors]:
+                self.read_now.set()                               # (a sensor set up just now: read it at once)
+            self.sensors = [s for s in sensors if s["id"] not in refused_ids]
+            self.readings = {k: v for k, v in self.readings.items() if k in {s["id"] for s in self.sensors}}
             for r in self.refused:
                 log.info("hardware: %s's %s isn't given: %s", r["owner"], r["name"], r["reason"])
+            for r in self.sensors_refused:
+                log.info("hardware: the shared sensor %s isn't read: %s", r["id"], r["reason"])
             self.on_configured({**reply, "grants": good, "refused": self.refused})
         return reply
+
+    def read_sensors(self) -> None:
+        """One round of readings of the shared sensors (none set up: nothing is asked)."""
+        if not self.sensors:
+            return
+        reply = self.ask({"op": "readings"}, READ_WAIT)
+        now = time.monotonic()
+        if not reply.get("ok"):
+            for s in self.sensors:
+                had = self.readings.get(s["id"]) or {}
+                self.readings[s["id"]] = {**had, "ok": False, "values": had.get("values", {}), "tried_at": now,
+                                          "reason": reply.get("reason", "unavailable")}
+            return
+        for sensor_id, got in reply.get("readings", {}).items():
+            had = self.readings.get(sensor_id) or {}
+            if got["ok"]:
+                self.readings[sensor_id] = {"ok": True, "values": dict(got["values"]), "good_at": now, "tried_at": now}
+            else:   # (the values last read stay for the box, marked; a module is told the read failed)
+                self.readings[sensor_id] = {**had, "ok": False, "values": had.get("values", {}), "tried_at": now,
+                                            "reason": got.get("reason", "unavailable")}
+
+    def _keep_reading(self, proc) -> None:
+        while not self.stopped.is_set() and self.proc is proc:
+            try:
+                self.read_sensors()
+            except Exception:  # noqa: BLE001
+                log.warning("hardware: couldn't read the shared sensors", exc_info=True)
+            self.read_now.wait(READ_EVERY)
+            self.read_now.clear()
 
     def _keep_configured(self, proc) -> None:
         while not self.stopped.is_set() and self.proc is proc:
@@ -279,6 +330,14 @@ class Supervisor:
             self.changed.clear()
 
 
+def shared_sensors() -> tuple[list, dict]:
+    """(the owner's shared sensors as the helper takes them, which sensor each module reads for each kind)."""
+    from bongo import abilities
+    sensors = abilities.SENSORS.all()
+    return ([{"id": s["id"], "driver": s["driver"], "address": rules.parse_address(s["address"])} for s in sensors],
+            abilities.reading_routes(sensors))
+
+
 def build_grants() -> tuple[list, list]:
     """Every pin and address given to an installed module, as grants: raw devices only if the owner ticked the second
     tick for them (``abilities.raw_granted``), an address only if the module listed it, and a pin with the pull and
@@ -286,6 +345,7 @@ def build_grants() -> tuple[list, list]:
     from bongo import abilities, addons
     installed = addons.installed()
     grants, refused = [], []
+    shared = {rules.parse_address(s["address"]): s["name"] for s in abilities.SENSORS.all()}
     for a in abilities.STORE.assignments():
         info = installed.get(a["module"]) or {}
         hw = (info.get("abilities") or {}).get("hardware") or {}
@@ -302,6 +362,10 @@ def build_grants() -> tuple[list, list]:
                 address, listed = None, set()
             if address is None or address not in listed:
                 refused.append({"owner": a["module"], "name": name, "reason": "not an address the module listed"})
+                continue
+            if address in shared:                    # (exclusive: a shared sensor's address is never given raw)
+                refused.append({"owner": a["module"], "name": name, "reason": f"0x{address:02X} is the shared sensor "
+                                f"{shared[address][:40]}"})
                 continue
             grants.append({"owner": a["module"], "name": name, "kind": "i2c", "address": address})
         else:
@@ -349,6 +413,8 @@ class Broker:
         self.server = None
         self.open_by_uid: dict = {}           # peer user -> connections open (counted before it says who it is)
         self.open_all = 0
+        self.on_press = lambda module, name: None   # a button's press (``service`` routes it)
+        self.answered: dict = {}              # (module, name) -> the last direct I2C request's outcome: True / False
         supervisor.on_push = self.pushed
         supervisor.on_configured = self.configured
 
@@ -366,11 +432,20 @@ class Broker:
             self.grants, self.by_pin = grants, by_pin
 
     def pushed(self, msg: dict) -> None:
+        if msg["op"] == "press":
+            with self.lock:
+                owner = self.by_pin.get(msg["pin"])
+            if owner is not None and owner[2] == "button":
+                try:
+                    self.on_press(owner[0], owner[1])
+                except Exception:  # noqa: BLE001 - a press that can't be passed on is dropped
+                    log.warning("hardware: a press of %s's %s couldn't be passed on", owner[0], owner[1], exc_info=True)
+            return
         if msg["op"] not in ("edge", "noisy"):
             return
         with self.lock:
             owner = self.by_pin.get(msg["pin"])
-            if owner is None or owner[2] != "gpio_in":           # (buttons: presses come with step 8)
+            if owner is None or owner[2] != "gpio_in":           # (a button's edges come as presses)
                 return
             account = self.accounts.setdefault(owner[0], _Account())
             if msg["op"] == "noisy":
@@ -551,6 +626,8 @@ class Broker:
             out["data"] = reply.get("data", "")
         else:
             out["reason"] = reply.get("reason", "unavailable")
+        if out["ok"] or out["reason"] in ("no answer", "timed out"):
+            self.answered[(module, grant["name"])] = out["ok"]       # (the box: "answering" or not)
         return out
 
     def _gpio(self, module: str, account: _Account, grant, msg: dict) -> dict:

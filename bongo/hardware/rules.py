@@ -213,6 +213,28 @@ def scan_addresses() -> list:
     return [a for a in range(0x08, 0x78) if a not in SCAN_SKIP]
 
 
+# --- the known kinds: the sensors the core has drivers for (hardware-scoping.md, section 5) ----------------------------------
+# Each is marked "unverified" in the box until real reports come in. The drivers themselves (bongo/hardware/drivers.py)
+# run only in the hardware helper; this table is pure, for the box and the cards.
+DRIVERS = {
+    "sht3x": {"label": "SHT3x", "addresses": (0x44, 0x45), "kinds": ("temperature", "humidity")},
+    "sht4x": {"label": "SHT4x", "addresses": (0x44, 0x45, 0x46), "kinds": ("temperature", "humidity")},
+    "aht20": {"label": "AHT20", "addresses": (0x38,), "kinds": ("temperature", "humidity")},
+    "bme280": {"label": "BME280", "addresses": (0x76, 0x77), "kinds": ("temperature", "humidity", "pressure")},
+    "bh1750": {"label": "BH1750", "addresses": (0x23, 0x5C), "kinds": ("light",)},
+}
+UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}
+
+
+def drivers_at(address) -> list:
+    """The drivers whose chip can be at ``address`` (none: it can't be set up as a sensor)."""
+    try:
+        address = parse_address(address)
+    except ValueError:
+        return []
+    return [name for name, d in DRIVERS.items() if address in d["addresses"]]
+
+
 # --- a panel change that would clash with what is assigned --------------------------------------------------------------------
 @dataclass(frozen=True)
 class Clash:

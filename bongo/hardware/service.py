@@ -11,6 +11,7 @@ import atexit
 import logging
 import os
 import threading
+import time
 
 from bongo.hardware import rules
 
@@ -19,6 +20,8 @@ log = logging.getLogger("bongo.hardware")
 _lock = threading.Lock()
 _running = None          # (Supervisor, Broker) while on
 _last_scan = [None]      # what "Look for I2C devices" last found (forgotten when hardware stops)
+_tests: dict = {}        # (module, button) -> {"until": monotonic s, "pressed": bool}: the owner's "Test the button"
+TEST_FOR = 20.0          # s a "Test the button" waits for a press
 
 
 def fake_spec() -> dict | None:
@@ -46,6 +49,7 @@ def start(load, fake: dict | None = None, enforced: bool | None = None):
             return _running
         supervisor = Supervisor(load, fake=fake if fake is not None else fake_spec(), enforced=enforced)
         broker = Broker(supervisor, jail.run_dir() / "hardware.sock")
+        broker.on_press = pressed
         try:
             broker.start()
         except OSError as error:
@@ -62,6 +66,7 @@ def stop() -> None:
     with _lock:
         running, _running = _running, None
     _last_scan[0] = None
+    _tests.clear()
     if running is not None:
         supervisor, broker = running
         broker.stop()
@@ -93,17 +98,106 @@ def socket_for(spec: dict) -> str | None:
 def status() -> dict:
     """What the Hardware box draws of the helper, in the shape step 5's /api/hardware sends and hardware.js reads:
     {"helper": {"state", "reason"} or None, "can_scan": bool, "scan": the last look's result or None, "refused": [...]}.
-    States: "running", "starting", "unavailable" (with the reason), "stuck" (the bus seems stuck: check the wiring)."""
+    States: "running", "starting", "unavailable" (with the reason), "stuck" (the bus seems stuck: check the wiring).
+    The known kinds (step 8) add "sensors" ({id: {"ok", "values", "reason"?, "age"?}} for the shared sensors the helper
+    reads), "routes" ({module: {kind: sensor id}}) and "given" ({"module/name": {"state": "ok" | "error", "state_text"?}}
+    for what is given to modules: "answering", or why it isn't given)."""
     running = _running
     if running is None:
-        return {"helper": None, "can_scan": False, "scan": None, "refused": []}
+        return {"helper": None, "can_scan": False, "scan": None, "refused": [], "sensors": {}, "routes": {}, "given": {}}
     supervisor, broker = running
     state = supervisor.state
     helper = {"state": state, "reason": supervisor.reason}
     if state == "running" and supervisor.bus == "stuck":
         helper = {"state": "stuck", "reason": "the bus seems stuck: check the wiring"}
+    now = time.monotonic()
+    sensors = {}
+    for s in supervisor.sensors:
+        r = supervisor.readings.get(s["id"])
+        sensors[s["id"]] = {"ok": None, "values": {}} if r is None else {
+            "ok": r["ok"], "values": dict(r.get("values", {})), **({"reason": r["reason"]} if r.get("reason") else {}),
+            **({"age": round(now - r["good_at"], 1)} if r.get("good_at") is not None else {})}
+    for r in supervisor.sensors_refused:
+        sensors[r["id"]] = {"ok": False, "values": {}, "refused": r["reason"]}
+    given = {}
+    if state == "running":
+        with broker.lock:
+            for owner, names in broker.grants.items():
+                for name, g in names.items():
+                    one = {"state": "ok"}
+                    if g["kind"] == "i2c" and (owner, name) in broker.answered:
+                        one = ({"state": "ok", "state_text": "answering"} if broker.answered[(owner, name)]
+                               else {"state": "error", "state_text": "not answering"})
+                    given[f"{owner}/{name}"] = one
+        for r in supervisor.refused:
+            given[f"{r['owner']}/{r['name']}"] = {"state": "error", "state_text": f"not given: {r['reason']}"}
     return {"helper": helper, "can_scan": state == "running" and bool(supervisor.ready.get("i2c")),
-            "scan": _last_scan[0], "refused": list(supervisor.refused)}
+            "scan": _last_scan[0], "refused": list(supervisor.refused), "sensors": sensors,
+            "routes": {k: dict(v) for k, v in supervisor.routes.items()}, "given": given}
+
+
+def readings_for(module_id: str, kinds) -> dict:
+    """What a module may read now, for each kind it asked for (``kinds``), from the sensor its card chose or the first
+    that gives it: {kind: {"value", "unit", "at" (a timestamp), "ok"}}. A read that failed is {"value": None, "ok": False}.
+    Sent with each of its frames and ticks (as the panel's status is); cheap: no file is read and nothing is asked."""
+    running = _running
+    if running is None or not kinds:
+        return {}
+    supervisor = running[0]
+    route = supervisor.routes.get(module_id) or {}
+    now, wall = time.monotonic(), time.time()
+    out = {}
+    for kind in kinds:
+        r = supervisor.readings.get(route.get(kind)) if route.get(kind) else None
+        if not r or kind not in rules.UNITS:
+            continue
+        if r["ok"] and kind in r["values"]:
+            out[kind] = {"value": r["values"][kind], "unit": rules.UNITS[kind], "at": wall - (now - r["good_at"]), "ok": True}
+        else:
+            out[kind] = {"value": None, "unit": rules.UNITS[kind], "at": wall - (now - r["tried_at"]), "ok": False}
+    return out
+
+
+# -- buttons: a press goes to the owner's "Test the button" if one is waiting, otherwise to the module ----------------
+def test_button(module_id: str, name: str) -> str | None:
+    """Start the owner's "Test the button" for one of a module's buttons: the next press within ``TEST_FOR`` seconds
+    is caught here (not passed to the module). None, or why it can't be tested now."""
+    running = _running
+    if running is None:
+        return "hardware is off"
+    supervisor, broker = running
+    if supervisor.state != "running":
+        return "the hardware helper isn't running"
+    with broker.lock:
+        grant = (broker.grants.get(module_id) or {}).get(name)
+    if grant is None or grant["kind"] != "button":
+        return "that button isn't given a pin that works now"
+    _tests[(module_id, name)] = {"until": time.monotonic() + TEST_FOR, "pressed": False}
+    return None
+
+
+def test_state(module_id: str, name: str) -> str | None:
+    """"waiting", "pressed" or "over" (no press in time); None if it isn't being tested."""
+    test = _tests.get((module_id, name))
+    if test is None:
+        return None
+    if test["pressed"]:
+        return "pressed"
+    return "waiting" if time.monotonic() < test["until"] else "over"
+
+
+def pressed(module_id: str, name: str) -> None:
+    """A button's press, from the helper (debounced; short presses only)."""
+    test = _tests.get((module_id, name))
+    if test is not None and not test["pressed"] and time.monotonic() < test["until"]:
+        test["pressed"] = True
+        return
+    deliver(module_id, name)
+
+
+def deliver(module_id: str, name: str) -> None:
+    """Pass a press on to the module (step 8, part two)."""
+    log.debug("hardware: a press of %s's %s, dropped", module_id, name)
 
 
 def paused(module_id: str) -> bool:
@@ -113,7 +207,8 @@ def paused(module_id: str) -> bool:
 
 
 def scan() -> dict:
-    """"Look for I2C devices": {"found": [{"address": "0x44", "state": "free" | "busy" | "given", "module_name"?}]},
+    """"Look for I2C devices": {"found": [{"address": "0x44", "state": "free" | "busy" | "given" | "sensor",
+    "module_name"?, "sensor"? (its name), "drivers"? (a free one's possible known kinds)}]},
     or {"error": reason}. Only when asked and only while on; 0x30-0x37, 0x50-0x5F and 0x68 are never probed."""
     running = _running
     if running is None:
@@ -131,6 +226,7 @@ def scan() -> dict:
                 given[rules.parse_address(a["address"])] = a.get("module_name") or a["module"]
     except (OSError, ValueError, KeyError):
         pass
+    shared = {rules.parse_address(x["address"]): x["name"] for x in abilities.SENSORS.all()}
     found = []
     for f in reply.get("found", []):
         if f["state"] == "error":
@@ -138,10 +234,14 @@ def scan() -> dict:
         one = {"address": f"0x{f['address']:02x}"}
         if f["state"] == "uu":
             one["state"] = "busy"
+        elif f["address"] in shared:
+            one.update(state="sensor", sensor=shared[f["address"]])
         elif f["address"] in given:
             one.update(state="given", module_name=given[f["address"]])
         else:
             one["state"] = "free"
+            if drivers := rules.drivers_at(f["address"]):     # (it may be one of the known kinds: "Set up as a sensor")
+                one["drivers"] = [{"id": d, "label": rules.DRIVERS[d]["label"]} for d in drivers]
         found.append(one)
     _last_scan[0] = {"found": found}
     return {"found": found, "stuck": supervisor.bus == "stuck"}

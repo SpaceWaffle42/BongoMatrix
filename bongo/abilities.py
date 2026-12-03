@@ -778,6 +778,9 @@ class Store:
             return None
         if why := rules.i2c_refusal(value):
             return why
+        shared = SENSORS.at(value)
+        if shared is not None:                                     # (exclusive against the shared sensors too)
+            return f"{value} is set up as a shared sensor ({shared['name']}) in Device > Hardware"
         taken = next((a["module_name"] for a in others if a.get("address") == value), None)
         if taken or value in ours:
             return f"{value} is already given to {'another of its devices' if not taken else taken}"
@@ -830,3 +833,141 @@ class Store:
 
 
 STORE = Store()
+
+
+# -- the shared sensors (hardware-scoping.md, sections 5 and 7): set up once by the owner, read by any granted module ------
+READING_FIELD = HW + "readings."      # a card's choice of sensor for a kind: "hardware.readings.temperature" (step 8's UI)
+MOST_SENSORS = 8
+MAX_SENSOR_NAME = 30
+
+
+class Sensors:
+    """The owner's shared sensors ({"sensors": [{"id", "name", "driver", "address"}]}), in a file of this Matrix's own
+    (``file``): never in a backup, like the Hardware switch. Only the pure ``bongo.hardware.rules`` is used. An address
+    is either a shared sensor or given to one module for direct access, never both (``Store.hardware_problem``)."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+
+    @staticmethod
+    def file() -> Path:
+        from bongo import addons
+        return addons.DATA / "hardware-sensors.json"
+
+    def all(self) -> list[dict]:
+        from bongo.hardware import rules
+        try:
+            kept = json.loads(self.file().read_text())
+        except (OSError, ValueError):
+            return []
+        out, seen = [], set()
+        for s in (kept.get("sensors") if isinstance(kept, dict) else None) or []:
+            try:   # (a damaged entry is left out: it is never read)
+                ok = (isinstance(s, dict) and isinstance(s.get("id"), str) and re.fullmatch(r"sensor[0-9]{1,3}", s["id"])
+                      and s.get("driver") in rules.DRIVERS and isinstance(s.get("name"), str)
+                      and rules.parse_address(s.get("address")) in rules.DRIVERS[s["driver"]]["addresses"]
+                      and s["id"] not in seen and f"0x{rules.parse_address(s['address']):02x}" not in {x["address"] for x in out})
+            except ValueError:
+                ok = False
+            if ok:
+                seen.add(s["id"])
+                out.append({"id": s["id"], "name": s["name"][:MAX_SENSOR_NAME], "driver": s["driver"],
+                             "address": f"0x{rules.parse_address(s['address']):02x}"})
+        return out[:MOST_SENSORS]
+
+    def _save(self, sensors: list) -> None:
+        from bongo import private
+        if sensors:
+            private.write(self.file(), json.dumps({"sensors": sensors}, indent=1))
+        else:
+            self.file().unlink(missing_ok=True)
+
+    def at(self, address) -> dict | None:
+        from bongo.hardware import rules
+        try:
+            address = rules.parse_address(address)
+        except ValueError:
+            return None
+        return next((s for s in self.all() if rules.parse_address(s["address"]) == address), None)
+
+    @staticmethod
+    def _name(name) -> str:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_SENSOR_NAME \
+                or any(not c.isprintable() for c in name):
+            raise Problem(f"give it a name of up to {MAX_SENSOR_NAME} characters, on one line")
+        return name.strip()
+
+    def add(self, address, driver, name) -> dict:
+        """Set up the chip at ``address`` as a shared sensor read by ``driver``. Raises ``Problem``."""
+        from bongo.hardware import rules
+        try:
+            number = rules.parse_address(address)
+        except ValueError as error:
+            raise Problem(str(error)) from None
+        text = f"0x{number:02x}"
+        if driver not in rules.DRIVERS:
+            raise Problem(f"there is no driver called {str(driver)[:20]!r} (there are {', '.join(rules.DRIVERS)})")
+        if number not in rules.DRIVERS[driver]["addresses"]:
+            raise Problem(f"a {rules.DRIVERS[driver]['label']} is never at {text}")
+        if why := rules.i2c_refusal(number):
+            raise Problem(why)
+        name = self._name(name)
+        with self.lock:
+            sensors = self.all()
+            if self.at(number) is not None:
+                raise Problem(f"{text} is already a shared sensor")
+            if len(sensors) >= MOST_SENSORS:
+                raise Problem(f"at most {MOST_SENSORS} shared sensors")
+            given = next((a for a in STORE.assignments() if a["kind"] == "i2c" and rules.parse_address(a["address"]) == number), None)
+            if given is not None:
+                raise Problem(f"{text} is given to {given['module_name']} for direct access: clear it in that module's card first")
+            used = {s["id"] for s in sensors}
+            sensor = {"id": next(f"sensor{k}" for k in range(1, 1000) if f"sensor{k}" not in used), "name": name,
+                      "driver": driver, "address": text}
+            self._save(sensors + [sensor])
+            return sensor
+
+    def rename(self, sensor_id: str, name) -> None:
+        name = self._name(name)
+        with self.lock:
+            sensors = self.all()
+            if not any(s["id"] == sensor_id for s in sensors):
+                raise KeyError(sensor_id)
+            self._save([{**s, "name": name} if s["id"] == sensor_id else s for s in sensors])
+
+    def remove(self, sensor_id: str) -> None:
+        """A card that chose it reads the first other sensor of the kind from now on (``reading_routes``)."""
+        with self.lock:
+            sensors = self.all()
+            if not any(s["id"] == sensor_id for s in sensors):
+                raise KeyError(sensor_id)
+            self._save([s for s in sensors if s["id"] != sensor_id])
+
+
+SENSORS = Sensors()
+
+
+def reading_routes(sensors: list | None = None) -> dict:
+    """Which shared sensor each installed module reads for each kind it asked for: {module id: {kind: sensor id}}.
+    The one its card names (``READING_FIELD`` + kind) if that sensor still gives the kind, otherwise the first set up
+    that does. A kind no sensor gives isn't there (the module's reading is None)."""
+    from bongo import addons
+    from bongo.hardware import rules
+    sensors = SENSORS.all() if sensors is None else sensors
+    out = {}
+    with STORE.lock:
+        kept = STORE._load()
+    for module_id, info in sorted(addons.installed().items()):
+        kinds = (((info or {}).get("abilities") or {}).get("hardware") or {}).get("readings") if isinstance(info, dict) else None
+        if not kinds:
+            continue
+        values, route = kept.get(module_id) or {}, {}
+        for kind in kinds:
+            giving = [s["id"] for s in sensors if kind in rules.DRIVERS[s["driver"]]["kinds"]]
+            chosen = values.get(READING_FIELD + kind)
+            if chosen in giving:
+                route[kind] = chosen
+            elif giving:
+                route[kind] = giving[0]
+        out[module_id] = route
+    return out

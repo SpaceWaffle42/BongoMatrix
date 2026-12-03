@@ -27,6 +27,9 @@ HEX = re.compile(r"(?:[0-9a-f]{2})*")
 MOST_WRITE, MOST_READ = 32, 64  # bytes per transaction (the limits table)
 MOST_CALL = 1.0                 # s for one call, at most
 EDGES = ("rising", "falling")
+SENSOR_DRIVERS = ("sht3x", "sht4x", "aht20", "bme280", "bh1750")   # (rules.DRIVERS: the known kinds' drivers)
+KINDS = ("temperature", "humidity", "pressure", "light")
+MOST_SENSORS = 8
 
 
 class WireError(Exception):
@@ -46,6 +49,7 @@ REASONS = {
     "too noisy": "too noisy",                              # a pin muted for firing too often
     "paused": "paused for 30 minutes: it kept the bus busy",
     "one at a time": "one request at a time",
+    "bad data": "the sensor's answer didn't check out",    # a reading whose CRC or chip id was wrong
 }
 
 
@@ -127,6 +131,21 @@ def _grant(v):
     return set(v) == set(fields) and all(check(v[k]) for k, check in fields.items())
 
 
+def _sensor(v):
+    """A shared sensor the owner set up (a known kind): {"id", "driver", "address"}."""
+    fields = {"id": _match(NAME), "driver": _one_of(*SENSOR_DRIVERS), "address": ADDRESS}
+    return isinstance(v, dict) and set(v) == set(fields) and all(check(v[k]) for k, check in fields.items())
+
+
+def _readings(v):
+    """The helper's readings: {sensor id: {"ok", "values": {kind: number}, "reason"?}}."""
+    def one(r):
+        return (isinstance(r, dict) and set(r) <= {"ok", "values", "reason"} and {"ok", "values"} <= set(r)
+                and _bool(r["ok"]) and isinstance(r["values"], dict) and set(r["values"]) <= set(KINDS)
+                and all(_num(-1e6, 1e7)(x) for x in r["values"].values()) and r.get("reason", "refused") in REASONS)
+    return isinstance(v, dict) and len(v) <= MOST_SENSORS and all(_match(NAME)(k) and one(r) for k, r in v.items())
+
+
 # Each schema: {field: check}; every field is required and no other is allowed.
 MODULE_OPS = {                       # a module's child -> the broker
     "hello": {"id": ID, "op": None, "module": _match(MODULE_ID)},
@@ -137,7 +156,7 @@ MODULE_OPS = {                       # a module's child -> the broker
 }
 BROKER_OPS = {                       # the broker -> the helper
     "configure": {"id": ID, "op": None, "panel": _dict, "spi": _one_of("off", "on", "unknown"),
-                  "grants": _list_of(_grant, 256)},
+                  "grants": _list_of(_grant, 256), "sensors": _list_of(_sensor, MOST_SENSORS)},
     "i2c": {"id": ID, "op": None, "owner": _match(MODULE_ID), "address": ADDRESS, "write": _hex(MOST_WRITE),
             "read": _int(0, MOST_READ), "timeout": _num(0.001, MOST_CALL)},
     "gpio_value": {"id": ID, "op": None, "owner": _match(MODULE_ID), "pin": PIN},
@@ -150,6 +169,7 @@ BROKER_OPS = {                       # the broker -> the helper
 HELPER_PUSHES = {                    # the helper -> the broker, unasked
     "ready": {"op": None, "i2c": _bool, "gpio": _bool, "reason": lambda v: isinstance(v, str) and len(v) <= 300},
     "edge": {"op": None, "pin": PIN, "edge": _one_of(*EDGES), "ago": DURATION},
+    "press": {"op": None, "pin": PIN},                                # a button's short press, debounced (level 1)
     "noisy": {"op": None, "pin": PIN, "for": DURATION},
     "health": {"op": None, "bus": _one_of("ok", "stuck")},
 }
@@ -168,7 +188,9 @@ REPLY = {                            # any reply: {"id", "ok"} and, by what was 
     "active": _list_of(lambda g: isinstance(g, dict) and _match(MODULE_ID)(g.get("owner")) and _match(NAME)(g.get("name")), 256),
     "refused": _list_of(lambda g: isinstance(g, dict) and set(g) == {"owner", "name", "reason"} and _match(MODULE_ID)(g["owner"])
                         and _match(NAME)(g["name"]) and isinstance(g["reason"], str) and len(g["reason"]) <= 200, 256),
-    "readings": _dict,
+    "readings": _readings,
+    "sensors_refused": _list_of(lambda r: isinstance(r, dict) and set(r) == {"id", "reason"} and _match(NAME)(r["id"])
+                                and isinstance(r["reason"], str) and len(r["reason"]) <= 200, MOST_SENSORS),
     "stats": lambda v: isinstance(v, dict) and len(v) <= 32 and all(isinstance(k, str) and _num(-1, 1e12)(x) for k, x in v.items()),
     "times": _list_of(DURATION, 50),
 }

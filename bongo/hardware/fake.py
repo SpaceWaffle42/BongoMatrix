@@ -20,6 +20,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import struct
 import time
 
 from bongo.hardware import gpio, rules
@@ -129,6 +130,73 @@ class FakeLine(gpio.Line):
             os.close(self.write_fd)
         except OSError:
             pass
+
+
+# -- the known kinds' sensors on the fake bus: a register map or a command chip for each driver ----------------------------
+BME280_TRIM = {"T": (27504, 26435, -1000),                                   # the datasheet's own example (section 8.2)
+               "P": (36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000),
+               "H": (75, 362, 0, 313, 50, 30)}                                # (a real chip's typical values)
+
+
+def _sensirion(t_raw: int, rh_raw: int) -> str:
+    from bongo.hardware.drivers import crc8
+    out = b""
+    for word in (t_raw, rh_raw):
+        two = word.to_bytes(2, "big")
+        out += two + bytes([crc8(two)])
+    return out.hex()
+
+
+def _clip(value: float, top: int) -> int:
+    return max(0, min(top, int(round(value))))
+
+
+def _solve(f, target: float, lo: int, hi: int, rising: bool = True) -> int:
+    """The whole number in [lo, hi] at which the monotonic ``f`` comes nearest ``target`` (a raw value from a reading)."""
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if (f(mid) < target) == rising:
+            lo = mid
+        else:
+            hi = mid
+    return lo if abs(f(lo) - target) <= abs(f(hi) - target) else hi
+
+
+def sensor(driver: str, temperature: float = 21.5, humidity: float = 45.0, pressure: float = 1013.0,
+           light: float = 300.0) -> dict:
+    """A fake device that answers as ``driver``'s chip does, reading these values: put it under "i2c" at one of the
+    driver's addresses (``{"i2c": {"0x44": fake.sensor("sht3x", temperature=19)}}``). For CI and authors' own tests."""
+    from bongo.hardware import drivers
+    if driver in ("sht3x", "sht4x"):
+        t = _clip((temperature + 45) * 65535 / 175, 65535)
+        rh = _clip(humidity * 65535 / 100 if driver == "sht3x" else (humidity + 6) * 65535 / 125, 65535)
+        command = drivers.SHT3x.MEASURE if driver == "sht3x" else drivers.SHT4x.MEASURE
+        return {"replies": {command.hex(): _sensirion(t, rh)}}
+    if driver == "aht20":
+        rh = _clip(humidity / 100 * 2 ** 20, 2 ** 20 - 1)
+        t = _clip((temperature + 50) / 200 * 2 ** 20, 2 ** 20 - 1)
+        data = bytes([0x18, rh >> 12, (rh >> 4) & 0xFF, ((rh & 0x0F) << 4) | (t >> 16), (t >> 8) & 0xFF, t & 0xFF])
+        return {"replies": {drivers.AHT20.STATUS.hex(): "18", drivers.AHT20.MEASURE.hex(): (data + bytes([drivers.crc8(data)])).hex()}}
+    if driver == "bh1750":
+        return {"replies": {drivers.BH1750.MEASURE.hex(): _clip(light * 1.2, 65535).to_bytes(2, "big").hex()}}
+    if driver == "bme280":
+        trim = BME280_TRIM
+        adc_t = _solve(lambda a: drivers.compensate_t(a, trim["T"])[0], temperature, 0, 2 ** 20 - 1)
+        t_fine = drivers.compensate_t(adc_t, trim["T"])[1]
+        adc_p = _solve(lambda a: drivers.compensate_p(a, t_fine, trim["P"]) / 100, pressure, 0, 2 ** 20 - 1, rising=False)
+        adc_h = _solve(lambda a: drivers.compensate_h(a, t_fine, trim["H"]), humidity, 0, 65535)
+        t1, t2, t3 = trim["T"]
+        h1, h2, h3, h4, h5, h6 = trim["H"]
+        low = struct.pack("<HhhHhhhhhhhh", t1, t2, t3, *trim["P"]) + bytes([0, h1])
+        high = struct.pack("<hB", h2, h3) + bytes([(h4 >> 4) & 0xFF, (h4 & 0x0F) | ((h5 & 0x0F) << 4), (h5 >> 4) & 0xFF]) \
+            + struct.pack("b", h6)
+        data = bytes([adc_p >> 12, (adc_p >> 4) & 0xFF, (adc_p & 0x0F) << 4, adc_t >> 12, (adc_t >> 4) & 0xFF,
+                      (adc_t & 0x0F) << 4, adc_h >> 8, adc_h & 0xFF])
+        regs = {0xD0: 0x60}
+        for start, block in ((0x88, low), (0xE1, high), (0xF7, data)):
+            regs.update({start + k: b for k, b in enumerate(block)})
+        return {"regs": {f"0x{k:02x}": v for k, v in sorted(regs.items())}}
+    raise ValueError(f"no driver called {driver!r}")
 
 
 class FakeChip:

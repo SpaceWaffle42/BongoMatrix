@@ -9,7 +9,12 @@ It knows nothing of modules but the owner's id carried by each grant: the broker
 (``configure``) and it checks all of that again (``grants.check``, then "UU" addresses) before it requests a pin or
 talks to an address. Every I2C message is built here (``i2c.build`` in its worker), to the granted address only.
 GPIO edges are debounced (at least 5 ms) and pushed to the broker as they come; a pin firing over 200 times a second
-is muted for 10 s ("too noisy").
+is muted for 10 s ("too noisy"). A button's pin (level 1) is debounced harder (``BUTTON_SETTLE``) and pushed as a
+"press" (short presses only: pressed is the falling edge, as its pin is pulled up and the button goes to ground).
+
+The shared sensors (level 1, the known kinds) are read here, when the broker asks ("readings"), by the small drivers in
+``drivers.py``: each through the I2C worker, to the sensor's own address only, checked against what is given to
+modules (an address is a shared sensor or given for direct access, never both).
 """
 from __future__ import annotations
 
@@ -29,6 +34,8 @@ DEBOUNCE = 0.005          # s between two edges of one pin, at least
 NOISY_RATE = 200          # edges in a second that mute a pin...
 NOISY_FOR = 10.0          # ...for this long
 MOST_AT_ONCE = 8          # requests handled at once (more: "busy")
+BUTTON_SETTLE = 0.05      # s a button's pin must settle: an edge sooner after the last one is a bounce
+SENSOR_CALL = 0.5         # s for each of a driver's transactions
 PI_CHIP = "pinctrl-bcm2"  # the label of the Pi's own header GPIO chip (bcm2835, bcm2711...)
 CORES = {0, 1, 2}         # where it runs, when the Pi has four cores (the panel's thread is left core 3)
 
@@ -46,6 +53,9 @@ class Helper:
         self.window: dict = {}                 # pin -> [start of the second, edges in it]
         self.muted: dict = {}                  # pin -> monotonic s it is muted until
         self.errored: set = set()              # addresses that failed since the bus last answered well
+        self.buttons: set = set()              # the pins that are buttons (presses, not edges)
+        self.button_last: dict = {}            # pin -> s (the kernel's clock) of its last edge taken
+        self.sensors: dict = {}                # id -> {"driver", "address", "drv"}: the shared sensors that stand
         self.bus = "ok"
         self.slots = threading.BoundedSemaphore(MOST_AT_ONCE)
         self.wake_r, self.wake_w = os.pipe()
@@ -134,7 +144,9 @@ class Helper:
             for g in [g for g in good if g["kind"] == "i2c"]:
                 good.remove(g)
                 bad.append({"owner": g["owner"], "name": g["name"], "reason": "I2C is off on this Matrix"})
-        wanted = [g["address"] for g in good if g["kind"] == "i2c"]
+        sensors, sensors_bad = self._sensors_wanted(msg.get("sensors") or [], good)
+        wanted = [g["address"] for g in good if g["kind"] == "i2c"] + [s["address"] for s in sensors]
+        owned = set()
         if wanted:
             try:
                 owned = set(self.worker.call({"op": "owned", "addresses": wanted}, 2.0).get("owned", []))
@@ -166,10 +178,57 @@ class Helper:
                     good.remove(g)
                     why = wire.REASONS[wire.reason_for_errno(getattr(error, "errno", None))]
                     bad.append({"owner": g["owner"], "name": g["name"], "reason": f"GPIO{pin}: {why}"})
+        for sensor in list(sensors):
+            if owned is None or sensor["address"] in owned:
+                sensors.remove(sensor)
+                sensors_bad.append({"id": sensor["id"], "reason": f"0x{sensor['address']:02X} is used by a driver on this "
+                                    "Matrix (UU)" if owned is not None else "the bus couldn't be checked"})
+        self.sensors = {s["id"]: (self.sensors[s["id"]] if self.sensors.get(s["id"], {}).get("key") == (s["driver"], s["address"])
+                                  else {"key": (s["driver"], s["address"]), "driver": s["driver"], "address": s["address"],
+                                        "drv": self._driver(s["driver"], s["address"])}) for s in sensors}
         self.active = good
+        self.buttons = {g["pin"] for g in good if g["kind"] == "button"}
         os.write(self.wake_w, b"x")
         return {"id": msg["id"], "ok": True, "active": [{"owner": g["owner"], "name": g["name"]} for g in good],
-                "refused": bad}
+                "refused": bad, "sensors_refused": sensors_bad}
+
+    def _sensors_wanted(self, sensors: list, good: list) -> tuple[list, list]:
+        """The shared sensors that may be read: a driver's own address, not refused, not given to a module for direct
+        access (exclusive both ways) and not set up twice; and only with I2C on."""
+        given = {g["address"] for g in good if g["kind"] == "i2c"}
+        counts = {}
+        for s in sensors:
+            counts[s["address"]] = counts.get(s["address"], 0) + 1
+        out, bad = [], []
+        for s in sensors:
+            address = s["address"]
+            why = (rules.i2c_refusal(address)
+                   or (None if address in rules.DRIVERS[s["driver"]]["addresses"] else f"a {s['driver']} is never at 0x{address:02X}")
+                   or (f"0x{address:02X} is given to a module for direct access" if address in given else None)
+                   or (f"0x{address:02X} is set up twice" if counts[address] > 1 else None)
+                   or (None if self.worker is not None else "I2C is off on this Matrix"))
+            if why:
+                bad.append({"id": s["id"], "reason": why[:200]})
+            else:
+                out.append(s)
+        return out, bad
+
+    def _driver(self, name: str, address: int):
+        from bongo.hardware import drivers
+
+        def xfer(write: bytes, read: int) -> bytes:
+            try:
+                reply = self.worker.call({"op": "i2c", "address": address, "write": write.hex(), "read": read}, SENSOR_CALL)
+            except Busy:
+                raise drivers.DriverError("busy") from None
+            except Failed as failed:
+                self._health(address, False)
+                raise drivers.DriverError(failed.reason) from None
+            self._health(address, reply["ok"] or reply.get("reason") == "no answer")
+            if not reply["ok"]:
+                raise drivers.DriverError(reply.get("reason", "unavailable"))
+            return bytes.fromhex(reply.get("data", ""))
+        return drivers.make(name, xfer, time.sleep)
 
     def _granted(self, owner: str, **match) -> bool:
         return any(g["owner"] == owner and all(g.get(k) == v for k, v in match.items()) for g in self.active)
@@ -201,7 +260,16 @@ class Helper:
             return wire.failure(msg["id"], wire.reason_for_errno(error.errno))
 
     def op_readings(self, msg: dict) -> dict:
-        return {"id": msg["id"], "ok": True, "readings": {}}    # (the drivers come in step 8)
+        """Read every shared sensor once: {id: {"ok", "values": {kind: value}, "reason"?}}."""
+        from bongo.hardware.drivers import DriverError
+        out = {}
+        for sensor_id, sensor in list(self.sensors.items()):
+            try:
+                values = sensor["drv"].read()
+                out[sensor_id] = {"ok": True, "values": {k: round(float(v), 2) for k, v in values.items()}}
+            except DriverError as error:
+                out[sensor_id] = {"ok": False, "values": {}, "reason": error.reason if error.reason in wire.REASONS else "unavailable"}
+        return {"id": msg["id"], "ok": True, "readings": out}
 
     def op_scan(self, msg: dict) -> dict:
         if self.worker is None:
@@ -260,7 +328,7 @@ class Helper:
             self._set_bus("ok")
             return
         self.errored.add(address)
-        granted = {g["address"] for g in self.active if g["kind"] == "i2c"}
+        granted = {g["address"] for g in self.active if g["kind"] == "i2c"} | {s["address"] for s in self.sensors.values()}
         if granted and granted <= self.errored:            # every address it talks to has failed since the last good one
             self._set_bus("stuck")
 
@@ -309,6 +377,13 @@ class Helper:
             self.send({"op": "noisy", "pin": pin, "for": NOISY_FOR})
             return
         at = event["ns"] / 1e9
+        if pin in self.buttons:                            # a button: an edge within BUTTON_SETTLE of the last is a bounce;
+            if at - self.button_last.get(pin, -1.0) < BUTTON_SETTLE:   # pressed (pulled up: it falls) is one press
+                return
+            self.button_last[pin] = at
+            if event["edge"] == "falling":
+                self.send({"op": "press", "pin": pin})
+            return
         if at - self.last_edge.get(pin, -1.0) < DEBOUNCE:
             return
         self.last_edge[pin] = at
