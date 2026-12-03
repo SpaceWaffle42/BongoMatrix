@@ -317,9 +317,14 @@ def fields(abilities: dict, assignments: bool = True) -> list[dict]:
 
 def hardware_fields(abilities: dict) -> list[dict]:
     """One assignment field for each button, input and I2C device the module names: which pin ("gpio") or which of
-    its listed addresses ("i2c") the owner gives it. Nothing is assigned until the owner picks (``default`` None)."""
+    its listed addresses ("i2c") the owner gives it. Nothing is assigned until the owner picks (``default`` None).
+    First, for each kind of reading it asks for, which shared sensor it reads ("sensor"; None: the first set up that
+    gives that kind)."""
     hw = (abilities or {}).get("hardware") or {}
     out = []
+    for kind in hw.get("readings", []):
+        out.append({"name": READING_FIELD + kind, "type": "sensor", "label": READING_WORDS[kind].capitalize(),
+                    "device": "readings", "kind": kind, "default": None, "note": "Which shared sensor it reads"})
     for kind in ("buttons", "gpio_in"):
         for item in hw.get(kind, []):
             out.append({"name": HW + item["name"], "type": "gpio", "label": item["label"], "device": kind, "default": None,
@@ -563,6 +568,12 @@ def _value(field: dict, value):
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 27:
             raise Problem(f"{name}: a GPIO pin, by its number (GPIO0 to GPIO27)")
         return value
+    if kind == "sensor":    # a shared sensor's id (None: the first set up that gives that kind). Whether it does: ``change``
+        if value is None:
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"sensor[0-9]{1,3}", value):
+            raise Problem(f"{name}: one of the shared sensors set up in Device > Hardware")
+        return value
     if kind == "i2c":       # one of the addresses the module listed for the device (None: not yet)
         if value is None:
             return None
@@ -669,6 +680,9 @@ class Store:
         """What a hardware field may be given: the free pins, or its addresses with the warnings (an address with a
         warning is never the one suggested), less what other modules have."""
         from bongo.hardware import rules   # (pure)
+        if field["type"] == "sensor":
+            return {"sensors": [{"id": s["id"], "name": s["name"], "driver": rules.DRIVERS[s["driver"]]["label"],
+                                 "address": s["address"]} for s in SENSORS.all() if field["kind"] in rules.DRIVERS[s["driver"]]["kinds"]]}
         others = self.assignments(but=module_id)
         if field["type"] == "gpio":
             panel = panel if isinstance(panel, dict) else {}
@@ -711,7 +725,12 @@ class Store:
             new, secrets = self.adopt(module_id, abilities), {}
             for name, value in sent.items():
                 field = known[name]
-                if field["type"] in ("gpio", "i2c"):
+                if field["type"] == "sensor":
+                    value = _value(field, value)
+                    if value is not None and value not in [s["id"] for s in self._offered(module_id, field, panel)["sensors"]]:
+                        raise Problem(f"{field['label']}: that sensor isn't set up, or doesn't give the {READING_WORDS[field['kind']]}")
+                    new[name] = value
+                elif field["type"] in ("gpio", "i2c"):
                     value = _value(field, value)
                     if value is not None and value != new.get(name):   # (one kept as it was isn't checked again)
                         if why := self.hardware_problem(module_id, field, value, panel, new):
@@ -750,7 +769,7 @@ class Store:
                 values = kept.get(module_id) or {}
                 for field in hardware_fields(info.get("abilities") or {}):
                     value = values.get(field["name"])
-                    if value is None:
+                    if value is None or field["type"] == "sensor":   # (a shared sensor is no one's: it isn't assigned)
                         continue
                     kind = {"buttons": "button"}.get(field["device"], field["device"])
                     out.append({"module": module_id, "module_name": str(info.get("name") or module_id),
@@ -807,7 +826,7 @@ class Store:
                 one["set"] = private.saved(module_id, field["name"])
             else:
                 one["value"] = values.get(field["name"], field.get("default", ""))
-            if field["type"] in ("gpio", "i2c"):
+            if field["type"] in ("gpio", "i2c", "sensor"):
                 one.update(self._offered(module_id, field, panel))
             shown.append(one)
         card = (abilities or {}).get("settings") or {}

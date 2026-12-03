@@ -1095,7 +1095,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         is on, what is given to modules, and how many modules ask for hardware. Off, nothing is looked at but the
         config and the pure rules (inert when off). While the hardware helper runs (step 7), its state ("helper"),
         whether the bus can be looked at ("can_scan") and the last look ("scan") come from it, and GPIO7-11 are
-        offered when SPI is off; the shared sensors come with the drivers (step 8)."""
+        offered when SPI is off. On, the shared sensors ("sensors", step 8) are the owner's own, with what the helper
+        last read of each and the modules that read it; what is given to modules says how it is ("state")."""
         from bongo import abilities
         from bongo.hardware import rules
         config = load()
@@ -1105,6 +1106,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                                 abilities.spi_facts() if on else None)
         given = hardware_given()
         box = hardware_box() if on else {}
+        for a in given:                       # (how each is now, while the helper runs: "answering", or why it isn't given)
+            a.update((box.get("given") or {}).get(f"{a['module']}/{a['name']}") or {})
         by_pin = {a["pin"]: a for a in given if "pin" in a}
         asking = sum(1 for info in addons.installed().values()
                      if isinstance(info, dict) and abilities.asks_hardware(info.get("abilities")))
@@ -1115,8 +1118,130 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                      "pins": [{"gpio": p, "header": rules.HEADER_PINS.get(p), "given": by_pin.get(p)} for p in gpio.free]},
             # only looked at while it is on: the bus's device node, never opened
             "i2c": {"on": rules.i2c_bus_present(), "bus": 1, "khz": 100, "reserved": "0x68"} if on else None,
-            "given": given, "helper": box.get("helper"), "can_scan": bool(box.get("can_scan")), "scan": box.get("scan"),
-            "sensors": []})
+            "given": given, "helper": box.get("helper"), "can_scan": bool(box.get("can_scan")),
+            "scan": hardware_scan_marked(box.get("scan")) if on else None, "sensors": hardware_sensors(box) if on else []})
+
+    def hardware_sensors(box: dict) -> list[dict]:
+        """The shared sensors for the box: each with its driver (marked unverified there), what the helper last read
+        ("21.4 °C · 48 %"), whether that read worked, and the modules reading it."""
+        from bongo import abilities
+        from bongo.hardware import rules
+        names = {k: str(info.get("name") or k) for k, info in addons.installed().items() if isinstance(info, dict)}
+        routes = box.get("routes") or abilities.reading_routes()
+        out = []
+        for s in abilities.SENSORS.all():
+            got = (box.get("sensors") or {}).get(s["id"]) or {}
+            values = got.get("values") or {}
+            kinds = rules.DRIVERS[s["driver"]]["kinds"]
+            out.append({"id": s["id"], "name": s["name"], "driver": rules.DRIVERS[s["driver"]]["label"],
+                        "address": s["address"], "kinds": list(kinds),
+                        "reading": " · ".join(reading_text(k, values[k]) for k in kinds if k in values) or None,
+                        "ok": got.get("ok"), **({"problem": got.get("refused") or wire_reason(got.get("reason"))}
+                                                if got.get("ok") is False else {}),
+                        "used_by": sorted({names.get(m, m) for m, route in routes.items() if s["id"] in route.values()})})
+        return out
+
+    def reading_text(kind: str, value) -> str:
+        from bongo.hardware import rules
+        return f"{value:.1f} {rules.UNITS[kind]}" if kind in ("temperature",) else f"{value:.0f} {rules.UNITS[kind]}"
+
+    def wire_reason(reason) -> str | None:
+        """A failed read's reason in words (the helper's fixed set)."""
+        if not reason:
+            return None
+        from bongo.hardware import wire
+        return wire.REASONS.get(reason, "hardware unavailable")
+
+    def hardware_scan_marked(scan):
+        """The last look, with the shared sensors as they are now (one set up or removed since the look)."""
+        if not scan:
+            return scan
+        from bongo import abilities
+        from bongo.hardware import rules
+        shared = {s["address"]: s["name"] for s in abilities.SENSORS.all()}
+        found = []
+        for f in scan.get("found", []):
+            f = dict(f)
+            if f.get("address", "").lower() in shared:
+                f = {"address": f["address"], "state": "sensor", "sensor": shared[f["address"].lower()]}
+            elif f.get("state") == "sensor":
+                f = {"address": f["address"], "state": "free"}
+                if drivers := rules.drivers_at(f["address"]):
+                    f["drivers"] = [{"id": d, "label": rules.DRIVERS[d]["label"]} for d in drivers]
+            found.append(f)
+        return {**scan, "found": found}
+
+    def hardware_changed():
+        """Tell the running helper (if it runs) to look at what is set up now, not at its next look."""
+        import sys
+        service = sys.modules.get("bongo.hardware.service")
+        if service is not None:
+            service.wake()
+
+    @app.post("/api/hardware/sensors")
+    def hardware_sensor_add():
+        """"Set up as a sensor": a chip the look found at a known kind's address, read by the driver the owner picks
+        and shared with every module that asks for its kinds. Only while Hardware is on. Answers with the whole box."""
+        from bongo import abilities
+        if not hardware_on():
+            return jsonify(error="Switch Hardware on first."), 409
+        data = body()
+        with save_lock:
+            try:
+                abilities.SENSORS.add(data.get("address"), data.get("driver"), data.get("name"))
+            except abilities.Problem as error:
+                return jsonify(error=str(error)), 422
+        hardware_changed()
+        return hardware_get()
+
+    @app.put("/api/hardware/sensors/<sensor_id>")
+    def hardware_sensor_rename(sensor_id):
+        from bongo import abilities
+        if not hardware_on():
+            return jsonify(error="Switch Hardware on first."), 409
+        with save_lock:
+            try:
+                abilities.SENSORS.rename(sensor_id, body().get("name"))
+            except KeyError:
+                abort(404, "no such sensor")
+            except abilities.Problem as error:
+                return jsonify(error=str(error)), 422
+        return hardware_get()
+
+    @app.delete("/api/hardware/sensors/<sensor_id>")
+    def hardware_sensor_remove(sensor_id):
+        """A module that read it reads the first other sensor of its kind from now on, or nothing."""
+        from bongo import abilities
+        with save_lock:
+            try:
+                abilities.SENSORS.remove(sensor_id)
+            except KeyError:
+                abort(404, "no such sensor")
+        hardware_changed()
+        return hardware_get()
+
+    @app.post("/api/hardware/test-button")
+    def hardware_test_button():
+        """"Test the button": the next press of a module's button within 20 seconds is caught here, not passed to the
+        module. Then GET it to see whether it came ("waiting", "pressed" or "over")."""
+        import sys
+        data = body()
+        service = sys.modules.get("bongo.hardware.service")
+        module_id, name = data.get("module"), data.get("name")
+        if not isinstance(module_id, str) or not isinstance(name, str):
+            return jsonify(error="send the module and the button's name"), 422
+        if not hardware_on() or service is None:
+            return jsonify(error="Hardware isn't running, so the button can't be tested now."), 409
+        if why := service.test_button(module_id, name):
+            return jsonify(error=f"It can't be tested now: {why}."), 409
+        return jsonify(state="waiting", seconds=service.TEST_FOR)
+
+    @app.get("/api/hardware/test-button")
+    def hardware_test_state():
+        import sys
+        service = sys.modules.get("bongo.hardware.service")
+        state = service.test_state(request.args.get("module", ""), request.args.get("name", "")) if service else None
+        return jsonify(state=state or "over")
 
     def hardware_box() -> dict:
         """The running helper's part of the box (bongo/hardware/service.py), or nothing while it isn't running. Never
@@ -1322,6 +1447,18 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                     f["headers"] = {p: rules.HEADER_PINS.get(p) for p in rules.HEADER_PINS}
         return card
 
+    def sensor_now(card: dict, module_id: str) -> dict:
+        """A reading field also says what its sensor read last ("Now 21.4 °C"), while the hardware helper runs."""
+        import sys
+        service = sys.modules.get("bongo.hardware.service")
+        kinds = [f["kind"] for f in card["fields"] if f.get("type") == "sensor"]
+        if service is not None and kinds:
+            got = service.readings_for(module_id, kinds)
+            for f in card["fields"]:
+                if f.get("type") == "sensor" and (got.get(f["kind"]) or {}).get("ok"):
+                    f["now"] = reading_text(f["kind"], got[f["kind"]]["value"])
+        return card
+
     def module_card(module_id):
         from bongo import abilities
         from bongo.sandbox import gate as gates
@@ -1333,7 +1470,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         config = load()
         return {"id": module_id, "name": info.get("name"), "description": info.get("description") or "",
                 "on": module_id not in cfg.modules_off(config), "background": bool(asked.get("background")),
-                **hardware_headers(abilities.STORE.public(module_id, asked, config.get("panel"))),   # (a secret is only ever "set" or not)
+                **sensor_now(hardware_headers(abilities.STORE.public(module_id, asked, config.get("panel"))), module_id),   # (a secret is only ever "set" or not)
                 # "Hardware is off on this Matrix" while it is (its pins and addresses can still be given)
                 **({"hardware": {**abilities.review(asked, cfg.hardware_enabled(config)), "asked": asked["hardware"]}}
                    if abilities.asks_hardware(asked) else {}),

@@ -2,8 +2,8 @@
 // Settings > Device > Hardware, the hardware part of an imported module's own card, and what the import review adds
 // for a module that asks for hardware (the second tick for direct access). Experimental, untested on real hardware,
 // and off by default. Nothing here touches a device: the Matrix says what there is (/api/hardware).
-import { get, post } from './api.js';
-import { h, icon, toggle } from './ui.js';
+import { get, post, put, del } from './api.js';
+import { h, icon, toggle, toast } from './ui.js';
 import { S, saveConfig, href, onLeave } from './app.js';
 
 export const EXPERIMENTAL = 'Experimental, untested on real hardware';
@@ -29,6 +29,34 @@ export function addressWarning(address, text, label = null) {
     label ? ` Keep it only if this really is your ${inSentence(label)}.` : '');
 }
 
+/** "Test the button" (the box and a module's card): the next press within 20 s is caught by the Matrix, not passed to
+ *  the module, and said here: "Press it now…", then "Pressed: it works" (or that none came). */
+export function testButton(moduleId, name) {
+  const said = h('span', { role: 'status', class: 'tiny muted' });
+  let timer = null, gone = false;
+  const b = h('button', { type: 'button', class: 'btn small-btn' }, 'Test the button');
+  const say = (text, cls = 'tiny muted') => { said.className = cls; said.textContent = text; };
+  b.onclick = async () => {
+    clearTimeout(timer);
+    try {
+      const got = await post('/api/hardware/test-button', { module: moduleId, name });
+      say('Press it now…');
+      const until = Date.now() + (got.seconds || 20) * 1000 + 2000;
+      const look = async () => {
+        if (gone || !said.isConnected) return;
+        let state = 'waiting';
+        try { state = (await get(`/api/hardware/test-button?module=${encodeURIComponent(moduleId)}&name=${encodeURIComponent(name)}`)).state; } catch { /* the next look */ }
+        if (state === 'pressed') return say('Pressed: it works', 'tiny hw-ok');
+        if (state === 'over' || Date.now() > until) return say('No press came. Check the wiring with the power off: the button goes between its pin and ground.', 'tiny warn');
+        timer = setTimeout(look, 500);
+      };
+      timer = setTimeout(look, 500);
+    } catch (e) { say(e.message, 'tiny warn'); }
+  };
+  onLeave(() => { gone = true; clearTimeout(timer); });
+  return h('span', { class: 'row gap-s wrap hw-test' }, b, said);
+}
+
 /** What a module was given, in words: "GPIO 19 and 0x36", or with ``named`` "GPIO 25 (Swap button) and 0x62 (direct)". */
 export function givenText(given, named = false) {
   const one = (a) => ('pin' in a ? `GPIO ${a.pin}` : a.address) + (!named ? '' : a.kind === 'button' ? ` (${a.label})` : a.kind === 'gpio_in' ? ` (${a.label}, direct)` : ' (direct)');
@@ -41,6 +69,7 @@ export function givenText(given, named = false) {
 export function hardwareBox() {
   const box = h('div', { class: 'hw-box stack-s', id: 'hardware', role: 'group', 'aria-labelledby': 'hw-title' });
   let data = null, failed = false, busy = false, scanning = false;
+  let setting = null, editing = null;   // the address being set up as a sensor; "rename:<id>" or "remove:<id>"
   const on = () => (data ? data.enabled : S.config.hardware?.enabled === true);
 
   const sw = () => {
@@ -116,10 +145,33 @@ export function hardwareBox() {
     return h('div', { class: 'stack-s hw-scan-result', tabindex: '-1' }, h('p', { class: 'tiny flush' }, 'Found just now:'),
       h('ul', { class: 'ask-list' }, s.found.map((f) => {
         const [what, note] = (SCAN_SAYS[f.state] || SCAN_SAYS.free)(f);
-        return h('li', null, h('span', { class: 'row between gap-s small' }, h('span', { class: 'mono' }, f.address), typeof what === 'string' ? h('span', { class: f.state === 'free' ? 'muted' : null }, what) : what),
+        return h('li', { 'data-found': f.address }, h('span', { class: 'row between gap-s small' }, h('span', { class: 'mono' }, f.address), typeof what === 'string' ? h('span', { class: f.state === 'free' ? 'muted' : null }, what) : what),
           note ? h('span', { class: 'tiny muted' }, note) : null,
-          f.state === 'free' && isPower(f.address) ? h('span', { class: 'tiny hw-yellow' }, 'Often a power or charging chip: never suggested to a module.') : null);
+          f.state === 'free' && isPower(f.address) ? h('span', { class: 'tiny hw-yellow' }, 'Often a power or charging chip: never suggested to a module.') : null,
+          f.state === 'free' && f.drivers?.length ? setUp(f) : null);
       })), skipped);
+  };
+
+  // "Set up as a sensor": a chip at one of the known kinds' addresses, shared with every module that reads its kind
+  const setUp = (f) => {
+    if (setting !== f.address) {
+      return h('button', { type: 'button', class: 'btn small-btn', style: 'align-self:flex-start', onclick: () => { setting = f.address; paint(); box.querySelector('.hw-setup input')?.focus(); } }, 'Set up as a sensor');
+    }
+    const light = (d) => d === 'bh1750';
+    const pick = h('select', { class: 'input', id: `hw-driver-${f.address}` }, f.drivers.map((d) => h('option', { value: d.id }, d.label)));
+    const name = h('input', { class: 'input', id: `hw-name-${f.address}`, maxlength: 30, value: light(f.drivers[0].id) ? 'Light sensor' : 'Room sensor', autocomplete: 'off' });
+    const save = h('button', { type: 'submit', class: 'btn primary small-btn' }, 'Set up');
+    const form = h('form', { class: 'stack-s hw-setup', novalidate: true },
+      f.drivers.length > 1 ? h('div', { class: 'field-col' }, h('label', { for: pick.id }, 'Which chip is it?'), pick,
+        h('span', { class: 'tiny muted' }, `Chips of these kinds can be at ${f.address}: it says on the board.`)) : h('p', { class: 'tiny flush' }, `A ${f.drivers[0].label} at ${f.address}.`),
+      h('div', { class: 'field-col' }, h('label', { for: name.id }, 'Its name'), name),
+      h('span', { class: 'row gap-s wrap' }, save, h('button', { type: 'button', class: 'btn ghost small-btn', onclick: () => { setting = null; paint(); } }, 'Cancel')));
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      save.disabled = true;
+      try { data = await post('/api/hardware/sensors', { address: f.address, driver: pick.value || f.drivers[0].id, name: name.value }); setting = null; toast(`${name.value.trim()} set up`, 'success'); paint(); } catch (e) { save.disabled = false; toast(e.message, 'error', 6000); }
+    };
+    return form;
   };
 
   const i2cPart = () => {
@@ -138,11 +190,31 @@ export function hardwareBox() {
   };
 
   const sensorsPart = () => (data.sensors?.length ? h('div', { class: 'stack-s' }, heading('Sensors (shared)'),
-    ...data.sensors.map((s) => h('div', { class: 'hw-item' },
-      h('span', { class: 'row gap-s small' }, h('span', { class: `dot ${s.ok === false ? 'warn' : 'ok'}`, 'aria-hidden': 'true' }), h('strong', null, s.name), h('span', { class: 'muted' }, `${s.driver} · ${s.address}`)),
+    ...data.sensors.map((s) => h('div', { class: 'hw-item', 'data-sensor': s.id },
+      h('span', { class: 'row gap-s small' }, h('span', { class: `dot ${s.ok === false ? 'warn' : s.ok ? 'ok' : ''}`, 'aria-hidden': 'true' }), h('strong', null, s.name), h('span', { class: 'muted' }, `${s.driver} · ${s.address}`)),
       s.reading ? h('span', { class: 'small' }, s.reading) : null,
+      s.ok === false && s.problem ? h('span', { class: 'tiny warn' }, `Last read: ${s.problem}`) : null,
       h('span', null, h('span', { class: 'tag' }, 'Unverified driver')),
-      s.used_by?.length ? h('span', { class: 'tiny muted' }, `Used by: ${s.used_by.join(', ')}`) : null))) : null);
+      s.used_by?.length ? h('span', { class: 'tiny muted' }, `Used by: ${s.used_by.join(', ')}`) : null,
+      sensorActions(s)))) : null);
+
+  const sensorActions = (s) => {
+    const act = async (how) => { try { data = await how(); editing = null; paint(); } catch (e) { toast(e.message, 'error', 6000); } };
+    if (editing === `rename:${s.id}`) {
+      const name = h('input', { class: 'input', id: `hw-rename-${s.id}`, maxlength: 30, value: s.name, autocomplete: 'off', 'aria-label': `New name for ${s.name}` });
+      const form = h('form', { class: 'row gap-s wrap', novalidate: true }, name, h('button', { type: 'submit', class: 'btn primary small-btn' }, 'Save'),
+        h('button', { type: 'button', class: 'btn ghost small-btn', onclick: () => { editing = null; paint(); } }, 'Cancel'));
+      form.onsubmit = (ev) => { ev.preventDefault(); act(() => put(`/api/hardware/sensors/${s.id}`, { name: name.value })); };
+      return form;
+    }
+    if (editing === `remove:${s.id}`) {
+      return h('div', { class: 'stack-s' }, h('span', { class: 'tiny' }, s.used_by?.length ? `Remove ${s.name}? ${s.used_by.join(', ')} will read another sensor of its kind, or nothing.` : `Remove ${s.name}?`),
+        h('span', { class: 'row gap-s wrap' }, h('button', { type: 'button', class: 'btn small-btn danger-btn', onclick: () => act(() => del(`/api/hardware/sensors/${s.id}`)) }, 'Remove'),
+          h('button', { type: 'button', class: 'btn ghost small-btn', onclick: () => { editing = null; paint(); } }, 'Keep it')));
+    }
+    return h('span', { class: 'row gap-s wrap' }, h('button', { type: 'button', class: 'btn small-btn', onclick: () => { editing = `rename:${s.id}`; paint(); box.querySelector(`#hw-rename-${s.id}`)?.focus(); } }, 'Rename'),
+      h('button', { type: 'button', class: 'btn small-btn danger-btn', onclick: () => { editing = `remove:${s.id}`; paint(); } }, 'Remove'));
+  };
 
   const givenPart = () => {
     if (!data.given.length) return null;
@@ -156,7 +228,8 @@ export function hardwareBox() {
       h('span', { class: 'row gap-s small' }, h('span', { class: dot(a), 'aria-hidden': 'true' }),
         h('span', { class: 'mono' }, 'pin' in a ? `GPIO ${a.pin}` : a.address), h('span', null, 'pin' in a && a.header ? `pin ${a.header} · ${a.label}` : a.label)),
       h('span', { class: 'tiny muted' }, `${a.module_name} · ${kind(a)}${a.state_text ? ` · ${a.state_text}` : ''}`),
-      lost(a) ? h('span', { class: 'tiny warn' }, "This panel's wiring doesn't offer this pin, so it won't be used.") : null))));
+      lost(a) ? h('span', { class: 'tiny warn' }, "This panel's wiring doesn't offer this pin, so it won't be used.") : null,
+      a.kind === 'button' && a.state === 'ok' && !lost(a) ? testButton(a.module, a.name) : null))));
   };
 
   const parts = () => {
@@ -188,7 +261,18 @@ export function hardwareBox() {
 // -- an imported module's own card -------------------------------------------------------------------------------------
 /** A pin or an address given to one of the module's devices (a field of type "gpio" or "i2c", bongo/abilities.py):
  *  { el, value(), wide: true }. ``null`` is "Not connected". A pin another module has is shown, but can't be picked. */
-export function hardwareControl(f, id, changed) {
+export function hardwareControl(f, id, changed, moduleId = null) {
+  if (f.type === 'sensor') {   // which shared sensor it reads for one kind (none chosen: the first set up of that kind)
+    const sensors = f.sensors || [];
+    const sel = h('select', { class: 'input', id, onchange: changed, disabled: !sensors.length },
+      sensors.length ? sensors.map((s, k) => h('option', { value: s.id, selected: f.value ? s.id === f.value : k === 0 }, `${s.name} (${s.driver} · ${s.address})`))
+        : h('option', { value: '' }, 'No sensor set up'));
+    const el = h('div', { class: 'field-col' }, h('label', { for: id }, f.label), sel,
+      h('span', { class: 'tiny muted' }, sensors.length ? `Shared: other modules can read it too.${f.now ? ` Now ${f.now}.` : ''}`
+        : 'Set one up in Device > Hardware: Look for I2C devices, then Set up as a sensor.'));
+    // (left on the first while none was chosen: still none chosen, so it follows the first set up of its kind)
+    return { el, value: () => (sel.value === '' || (f.value == null && sel.selectedIndex === 0) ? null : sel.value), wide: true };
+  }
   if (f.type === 'gpio') {
     const head = (p) => f.headers?.[p];
     const pins = [...(f.pins || [])];
@@ -200,7 +284,8 @@ export function hardwareControl(f, id, changed) {
     const note = f.device === 'buttons' ? 'Only this module gets its presses.' : 'Only this module sees it open and close.';
     const el = h('div', { class: 'field-col' }, h('label', { for: id }, f.label), sel,
       f.unavailable ? h('span', { class: 'tiny warn' }, `${f.unavailable}. I2C still works.`) : null,
-      h('span', { class: 'tiny muted' }, note));
+      h('span', { class: 'tiny muted' }, note),
+      f.device === 'buttons' && f.value != null && moduleId ? testButton(moduleId, f.name.replace(/^hardware\./, '')) : null);
     return { el, value: () => (sel.value === '' ? null : Number(sel.value)), wide: true };
   }
   const warnings = f.warnings || {};

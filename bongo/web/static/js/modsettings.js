@@ -39,9 +39,9 @@ function secretField(f, id, changed) {
 }
 
 /** One field as a control: { el (what goes in the form), value() (what to send, undefined: nothing), wide }. */
-function control(f, id, changed) {
+function control(f, id, changed, moduleId) {
   if (f.type === 'secret') return secretField(f, id, changed);
-  if (f.type === 'gpio' || f.type === 'i2c') return { ...hardwareControl(f, id, changed), hardware: true };   // (a pin or an address: js/hardware.js)
+  if (f.type === 'gpio' || f.type === 'i2c' || f.type === 'sensor') return { ...hardwareControl(f, id, changed, moduleId), hardware: true };   // (a pin, an address or a shared sensor: js/hardware.js)
   if (f.type === 'bool') {
     let on = !!f.value;
     return { el: toggle(on, f.label, (next) => { on = next; changed(); }), value: () => on, wide: true };
@@ -95,7 +95,7 @@ export function moduleCard(m) {
   function show(data) {
     const save = h('button', { type: 'submit', class: 'btn primary', disabled: true }, 'Save');
     const changed = () => { save.disabled = false; };
-    const made = data.fields.map((f) => ({ f, ...control(f, `mod-${m.id}-${f.name}`, changed) }));
+    const made = data.fields.map((f) => ({ f, ...control(f, `mod-${m.id}-${f.name}`, changed, m.id) }));
     const boxes = made.filter((c) => !c.wide).map((c) => h('div', { class: 'field-col' },
       h('label', { for: `mod-${m.id}-${c.f.name}` }, c.f.label), c.el, c.f.note ? h('span', { class: 'tiny muted' }, c.f.note) : null));
     const switches = made.filter((c) => c.wide && !c.hardware).map((c) => h('div', { class: 'stack-s' }, c.el, c.f.note ? h('span', { class: 'tiny muted' }, c.f.note) : null));
