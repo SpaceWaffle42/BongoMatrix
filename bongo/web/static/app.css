@@ -875,6 +875,7 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .hw-ok { color: var(--ok); }
 .hw-setup { padding: 10px; border: 1px solid var(--line); background: #15181C; }
 .hw-right { text-align: right; }
+.fact-row .hw-right { flex: 1 1 auto; min-width: 0; }   /* (a long device or module name wraps on a phone, never past the box) */
 .hw-yellow { color: var(--warn); }
 .hw-line { align-items: baseline; color: var(--soft); }
 .hw-item { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--line); }

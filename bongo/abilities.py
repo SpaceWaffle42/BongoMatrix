@@ -726,6 +726,7 @@ class Store:
             raise Problem(f"it has no setting called {', '.join(unknown)[:80]}")
         with self.lock:
             new, secrets = self.adopt(module_id, abilities), {}
+            old, moved = dict(new), []
             for name, value in sent.items():
                 field = known[name]
                 if field["type"] == "sensor":
@@ -735,9 +736,8 @@ class Store:
                     new[name] = value
                 elif field["type"] in ("gpio", "i2c"):
                     value = _value(field, value)
-                    if value is not None and value != new.get(name):   # (one kept as it was isn't checked again)
-                        if why := self.hardware_problem(module_id, field, value, panel, new):
-                            raise Problem(f"{field['label']}: {why}")
+                    if value is not None and value != old.get(name):   # (one kept as it was isn't checked again)
+                        moved.append(field)
                     new[name] = value
                 elif field["type"] != "secret":
                     new[name] = _value(field, value)
@@ -748,6 +748,22 @@ class Store:
                         secrets[name] = private.clean(value)
                     except ValueError as error:
                         raise Problem(f"{field['label']}: {error}") from None
+            # every pin or address it was given, checked against all of the save at once (so the order the fields
+            # came in doesn't matter): one may take a pin another of its devices had if that one is cleared or moves
+            # on to a free pin, but pins swapped round in one save are still refused (clear one first)
+            for field in moved:
+                name = field["name"]
+                ours = [v for k, v in new.items() if k.startswith(HW) and k != name and v is not None]
+                value, seen = new[name], {name}
+                while (had := next((k for k, v in old.items() if k.startswith(HW) and k not in seen and v is not None
+                                    and v == value), None)) is not None and new.get(had) is not None:
+                    if new[had] == old.get(name):   # (round in a circle: back to the pin this one had)
+                        ours.append(new[name])
+                        break
+                    seen.add(had)
+                    value = new[had]
+                if why := self.hardware_problem(module_id, field, new[name], panel, ours):
+                    raise Problem(f"{field['label']}: {why}")
             kept = dict(self._load())
             kept[module_id] = new
             self._save(kept)
@@ -763,6 +779,7 @@ class Store:
         takes them: [{"module", "module_name", "name", "kind": "button", "gpio_in" or "i2c", "pin" or "address"}]. A module that has
         been removed has none (its settings went with it): what it had is free again."""
         from bongo import addons
+        from bongo.hardware import rules   # (pure)
         out = []
         with self.lock:
             kept = self._load()
@@ -774,18 +791,26 @@ class Store:
                     value = values.get(field["name"])
                     if value is None or field["type"] == "sensor":   # (a shared sensor is no one's: it isn't assigned)
                         continue
+                    try:   # (a damaged settings file: a value that isn't a pin or an address at all is no one's;
+                        # an address it never listed is still said, so the helper can say why it isn't given)
+                        if field["type"] == "i2c":
+                            rules.parse_address(value if isinstance(value, str) else None)
+                        else:
+                            value = _value(field, value)
+                    except (Problem, ValueError, TypeError):
+                        continue
                     kind = {"buttons": "button"}.get(field["device"], field["device"])
                     out.append({"module": module_id, "module_name": str(info.get("name") or module_id),
                                 "name": field["name"][len(HW):], "kind": kind,
                                 **({"address": value} if kind == "i2c" else {"pin": value})})
         return out
 
-    def hardware_problem(self, module_id: str, field: dict, value, panel: dict | None, mine: dict) -> str | None:
+    def hardware_problem(self, module_id: str, field: dict, value, panel: dict | None, ours: list) -> str | None:
         """Why ``value`` can't be given to this field of ``module_id``'s card, or None. A pin must be one of the
         free inputs the panel's wiring leaves (bongo.hardware.rules, which fails closed); an address must not be
-        refused. Neither may be given to another module, or to another of this module's own devices (``mine``)."""
+        refused. Neither may be given to another module, or to another of this module's own devices (``ours``: the
+        pins and addresses they keep)."""
         from bongo.hardware import rules   # (pure: no device, no library)
-        ours = [v for k, v in mine.items() if k.startswith(HW) and k != field["name"]]
         others = self.assignments(but=module_id)
         if field["type"] == "gpio":
             panel = panel if isinstance(panel, dict) else {}
@@ -938,7 +963,7 @@ class Sensors:
         except ValueError as error:
             raise Problem(str(error)) from None
         text = f"0x{number:02x}"
-        if driver not in rules.DRIVERS:
+        if not isinstance(driver, str) or driver not in rules.DRIVERS:
             raise Problem(f"there is no driver called {str(driver)[:20]!r} (there are {', '.join(rules.DRIVERS)})")
         if number not in rules.DRIVERS[driver]["addresses"]:
             raise Problem(f"a {rules.DRIVERS[driver]['label']} is never at {text}")

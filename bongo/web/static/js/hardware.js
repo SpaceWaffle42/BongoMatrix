@@ -80,6 +80,7 @@ export function hardwareBox() {
       busy = false;
       if (!saved) { b.setAttribute('aria-pressed', String(!next)); return; }
       await load();
+      told();   // (the modules' cards and rows say "Hardware is off" no longer, or again)
       box.querySelector('.switch')?.focus();
     });
     b.setAttribute('aria-label', 'Hardware');
@@ -169,7 +170,7 @@ export function hardwareBox() {
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       save.disabled = true;
-      try { data = await post('/api/hardware/sensors', { address: f.address, driver: pick.value || f.drivers[0].id, name: name.value }); setting = null; toast(`${name.value.trim()} set up`, 'success'); paint(); } catch (e) { save.disabled = false; toast(e.message, 'error', 6000); }
+      try { data = await post('/api/hardware/sensors', { address: f.address, driver: pick.value || f.drivers[0].id, name: name.value }); setting = null; toast(`${name.value.trim()} set up`, 'success'); paint(); told(); } catch (e) { save.disabled = false; toast(e.message, 'error', 6000); }
     };
     return form;
   };
@@ -183,7 +184,8 @@ export function hardwareBox() {
     }
     return h('div', { class: 'stack-s' }, heading('I2C'),
       h('p', { class: 'small flush row gap-s hw-line' }, h('span', { class: 'dot ok', 'aria-hidden': 'true' }), h('span', null, `I2C is on · bus ${i.bus} · ${i.khz} kHz`)),
-      h('p', { class: 'muted tiny flush' }, `Modules can be given any address except ${i.reserved}, the HAT's clock.`),
+      h('p', { class: 'muted tiny flush' }, `Modules can be given any address except ${i.reserved} (the HAT's clock), 0x00–0x07 and 0x78–0x7F (kept by I2C itself), `
+        + 'one a driver on this Matrix uses (UU) and one set up as a shared sensor.'),
       stuck ? h('div', { class: 'hw-callout red', role: 'alert' }, h('strong', null, 'The bus seems stuck: check the wiring'),
         h('span', null, 'Every address gave an error, the last look included. Until it answers again, modules are told “the bus is busy”. The panel isn\'t affected.')) : null,
       scanButton(stuck ? 'Look again' : undefined), scanPart());
@@ -199,7 +201,7 @@ export function hardwareBox() {
       sensorActions(s)))) : null);
 
   const sensorActions = (s) => {
-    const act = async (how) => { try { data = await how(); editing = null; paint(); } catch (e) { toast(e.message, 'error', 6000); } };
+    const act = async (how) => { try { data = await how(); editing = null; paint(); told(); } catch (e) { toast(e.message, 'error', 6000); } };
     if (editing === `rename:${s.id}`) {
       const name = h('input', { class: 'input', id: `hw-rename-${s.id}`, maxlength: 30, value: s.name, autocomplete: 'off', 'aria-label': `New name for ${s.name}` });
       const form = h('form', { class: 'row gap-s wrap', novalidate: true }, name, h('button', { type: 'submit', class: 'btn primary small-btn' }, 'Save'),
@@ -251,17 +253,21 @@ export function hardwareBox() {
     try { data = await get('/api/hardware'); failed = false; } catch { failed = true; }
     paint();
   }
+  // the switch or a shared sensor changed here: the modules' cards and rows look again (js/modsettings.js, settings.js)
+  function told() { document.dispatchEvent(new CustomEvent('bongo:hardware-given', { detail: { from: 'box' } })); }
+  const heard = (ev) => { if (ev.detail?.from !== 'box') load(); };   // (a module's card gave a pin or an address)
   paint();
   load();
-  document.addEventListener('bongo:hardware-given', load);   // (a module's card gave a pin or an address)
-  onLeave(() => document.removeEventListener('bongo:hardware-given', load));
+  document.addEventListener('bongo:hardware-given', heard);
+  onLeave(() => document.removeEventListener('bongo:hardware-given', heard));
   return box;
 }
 
 // -- an imported module's own card -------------------------------------------------------------------------------------
 /** A pin or an address given to one of the module's devices (a field of type "gpio" or "i2c", bongo/abilities.py):
- *  { el, value(), wide: true }. ``null`` is "Not connected". A pin another module has is shown, but can't be picked. */
-export function hardwareControl(f, id, changed, moduleId = null) {
+ *  { el, value(), wide: true }. ``null`` is "Not connected". A pin another module has is shown, but can't be picked.
+ *  ``hw``: the card's "hardware" block (whether Hardware is on, and how each device is: "states"). */
+export function hardwareControl(f, id, changed, moduleId = null, hw = null) {
   if (f.type === 'sensor') {   // which shared sensor it reads for one kind (none chosen: the first set up of that kind)
     const sensors = f.sensors || [];
     const sel = h('select', { class: 'input', id, onchange: changed, disabled: !sensors.length },
@@ -285,7 +291,9 @@ export function hardwareControl(f, id, changed, moduleId = null) {
     const el = h('div', { class: 'field-col' }, h('label', { for: id }, f.label), sel,
       f.unavailable ? h('span', { class: 'tiny warn' }, `${f.unavailable}. I2C still works.`) : null,
       h('span', { class: 'tiny muted' }, note),
-      f.device === 'buttons' && f.value != null && moduleId ? testButton(moduleId, f.name.replace(/^hardware\./, '')) : null);
+      // (only while Hardware is on and the helper says the button answers: otherwise testing it can't work)
+      f.device === 'buttons' && f.value != null && moduleId && hw?.on && hw.states?.[f.name.replace(/^hardware\./, '')] === 'ok'
+        ? testButton(moduleId, f.name.replace(/^hardware\./, '')) : null);
     return { el, value: () => (sel.value === '' ? null : Number(sel.value)), wide: true };
   }
   const warnings = f.warnings || {};

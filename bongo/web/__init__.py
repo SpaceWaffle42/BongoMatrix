@@ -84,13 +84,15 @@ def assigned_pins() -> list:
 def panel_clash_problems(current: dict, merged: dict) -> list:
     """Why a save that changes the panel's wiring, size or parallel chains is refused: a pin given to a module's
     hardware would then be one the panel uses (or no GPIO would be left). Only clashes the save brings in count, and
-    only with Settings > Device > Hardware on: off, nothing of the hardware support runs or is imported here."""
+    only with Settings > Device > Hardware on: off, nothing of the hardware support runs or is imported here. A save
+    that switches Hardware on brings in every clash there is (one made while it was off, say), so it is refused too."""
     if not cfg.hardware_enabled(merged):
         return []
+    switching_on = not cfg.hardware_enabled(current)
     defaults = {**cfg.DEFAULTS["panel"], "parallel": 1}
     old = {**defaults, **(current.get("panel") or {})}
     new = {**defaults, **(merged.get("panel") or {})}
-    if all(old.get(k) == new.get(k) for k in PANEL_PINS):
+    if not switching_on and all(old.get(k) == new.get(k) for k in PANEL_PINS):
         return []
     assigned = assigned_pins()
     if not assigned:
@@ -99,11 +101,29 @@ def panel_clash_problems(current: dict, merged: dict) -> list:
 
     def clashes(panel):
         return rules.panel_clashes(assigned, panel.get("hardware_mapping"), panel.get("rows"), panel.get("parallel"))
-    before = {(c.module, c.name, c.pin) for c in clashes(old)}
+    before = set() if switching_on else {(c.module, c.name, c.pin) for c in clashes(old)}
     names = {a.get("module"): a.get("module_name") or a.get("module") for a in assigned}
-    return [f"panel: can't change it while GPIO{c.pin} is given to “{c.name}” in {names.get(c.module) or c.module} "
-            f"({c.reason}). Clear that pin in the module's settings first."
+    labels = device_labels()
+    what = "hardware: can't switch it on" if switching_on else "panel: can't change it"
+    return [f"{what} while GPIO{c.pin} is given to “{labels.get((c.module, c.name)) or c.name}” in "
+            f"{names.get(c.module) or c.module}: {flat(c.reason)}. Clear that pin in the module's settings first."
             for c in clashes(new) if (c.module, c.name, c.pin) not in before]
+
+
+def flat(reason: str) -> str:
+    """The rules' reason without brackets of its own: "...wiring, hardware mapping: regular" (said inside a sentence)."""
+    return re.sub(r" ?[(]([^()]*)[)]", r", \1", str(reason)).rstrip(".")
+
+
+def device_labels() -> dict:
+    """{(module id, device name): its label} for every installed module's buttons, inputs and I2C devices."""
+    from bongo import abilities
+    try:
+        return {(k, f["name"][len(abilities.HW):]): f["label"] for k, info in addons.installed().items() if isinstance(info, dict)
+                for f in abilities.hardware_fields(info.get("abilities") or {})}
+    except Exception:   # noqa: BLE001 - a damaged install list: the code names are said instead
+        logging.getLogger("bongo.hardware").warning("couldn't read the modules' device names", exc_info=True)
+        return {}
 
 
 def media_uses(config: dict):
@@ -1212,6 +1232,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     def hardware_sensor_remove(sensor_id):
         """A module that read it reads the first other sensor of its kind from now on, or nothing."""
         from bongo import abilities
+        if not hardware_on():
+            return jsonify(error="Switch Hardware on first."), 409
         with save_lock:
             try:
                 abilities.SENSORS.remove(sensor_id)
@@ -1418,6 +1440,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             return jsonify(error=str(error)), 409
         finally:
             background.sync(load())   # its background task, if it has one and is switched on (the new version's, after an update)
+        hardware_changed()   # (what it asks for, and keeps from before an update: the helper looks now)
         preview_style.cache_clear()
         if updating:   # a new version: the panel reloads its screens, so a setting the new one no longer has is
             live.apply_config()   # tidied away (config.tidy) now, rather than that screen being skipped until a restart
@@ -1469,7 +1492,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             return {}
         given = hardware_box().get("given") or {}
         mine = {k.split("/", 1)[1]: v for k, v in given.items() if k.split("/", 1)[0] == module_id and isinstance(v, dict)}
-        return {"paused": any(v.get("trouble") == "paused" for v in mine.values()),
+        return {"states": {n: v.get("state") for n, v in mine.items()},   # ("ok": its button can be tested)
+                "paused": any(v.get("trouble") == "paused" for v in mine.values()),
                 "noisy": sorted(n for n, v in mine.items() if v.get("trouble") == "noisy"),
                 "sharing": sorted(n for n, v in mine.items() if v.get("trouble") == "sharing"),
                 "sharing_text": {n: v.get("state_text", "") for n, v in mine.items() if v.get("trouble") == "sharing"}}
@@ -1511,6 +1535,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             except abilities.Problem as error:
                 return jsonify(error=str(error)), 422
             addons.apply_home(module_id, info)   # the gate goes by the address as it is now (none: nothing allowed)
+        hardware_changed()   # (a pin or an address given or cleared: the helper looks now, not in 5 seconds)
         preview_style.cache_clear()
         # (never what was typed: a password may be among it)
         logging.getLogger("bongo.addons").info("module %s: its settings were saved by %s", module_id,
@@ -1533,6 +1558,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                 abort(404, "no such module")
             preview_style.cache_clear()
             background.sync(config)
+            hardware_changed()   # (what it had is free again: the helper lets it go now)
             changed = {"playlist": playlist, "modules_off": off, **({"overlays": overlays} if "overlays" in config else {})}
             save = any(config.get(k) != v for k, v in changed.items())
             if save:
