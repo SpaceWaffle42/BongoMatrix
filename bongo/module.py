@@ -62,6 +62,45 @@ def clean_readings(raw) -> dict:
     return out
 
 
+class HardwareError(OSError):
+    """Direct access to a device didn't work (hardware-scoping.md, section 6). An ``OSError``; its words
+    (``str(error)``) say why, in a few words fit for the module's status line: "refused", "the bus is busy", "timed
+    out", "hardware unavailable", "hardware is off", "too many requests", "too noisy" (an input firing over 200 times a
+    second is ignored for 10 seconds), "paused for 30 minutes: it kept the bus busy", "one request at a time", "not on
+    a preview" or "only from a background task". ``reason`` is the same as a short key ("refused", "busy", "off"...)."""
+
+    def __init__(self, reason: str, text: str | None = None):
+        super().__init__(text or reason)
+        self.reason = reason
+
+
+class Hardware:
+    """``Background.hw``: the devices this module asked for in bongo-module.json ("abilities": {"hardware": {"gpio_in":
+    [...]}}) and its owner agreed to with the second tick and wired to a pin in its card. By the module's own names
+    ("door"), never a pin. Only from its background task (``start``, ``tick``, ``press``, ``settings_changed``; not
+    ``stop``): a call from a screen raises ``HardwareError``. That check is a guard-rail in the module's own process,
+    which its code could get round; the broker's grants, limits and 1 s deadline are what is enforced. Experimental,
+    untested on real hardware."""
+
+    def value(self, name: str) -> int:
+        """The input's level now: 1 (high) or 0 (low). ``HardwareError`` if it can't be read."""
+        return _hardware_call("gpio_value", name)["value"]
+
+    def events(self, name: str) -> list[dict]:
+        """The input's edges since the last call, oldest first: [{"edge": "rising" | "falling", "at": when (a timestamp,
+        as ``time.time()``)}]. At most the last 64 are kept; edges closer than 5 ms are one (debounced). ``HardwareError``
+        if they can't be had, "too noisy" for 10 seconds after it fired over 200 times in a second."""
+        return _hardware_call("gpio_events", name)["events"]
+
+
+def _hardware_call(op: str, name: str) -> dict:
+    from bongo.sandbox import host
+    return host.hardware_call(op, name)
+
+
+_HARDWARE = Hardware()
+
+
 def _reading(readings, kind: str, max_age: float | None) -> Reading | None:
     r = (readings or {}).get(kind)
     if not r:
@@ -213,6 +252,12 @@ class Background:
     def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
         """As ``Context.reading``: the latest reading of ``kind`` from a sensor on this Matrix, or None."""
         return _reading(self._readings, kind, max_age)
+
+    @property
+    def hw(self) -> Hardware:
+        """Its devices, by its own names (raw ``gpio_in`` inputs: ``self.hw.events("door")``, ``self.hw.value("door")``).
+        See ``Hardware``; every call may raise ``HardwareError``."""
+        return _HARDWARE
 
     def press(self, name: str) -> None:
         """A short press of one of its real buttons while none of its screens is on the panel: called just before the

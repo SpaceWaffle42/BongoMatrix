@@ -329,6 +329,12 @@ export function cardHardwareNote(hw, asked) {
     return h('p', { class: 'small flush row gap-s', style: 'align-items:flex-start' }, h('span', { class: 'dot warn', 'aria-hidden': 'true', style: 'margin-top:6px' }),
       h('span', null, 'It kept the I2C bus busy for too long, so its direct access is paused for 30 minutes. Other modules and the sensors carry on.'));
   }
+  if (hw.noisy?.length) {   // (an input firing over 200 times a second is ignored for 10 seconds: "too noisy")
+    const labels = hw.noisy.map((n) => (hw.asked?.gpio_in || []).find((d) => d.name === n)?.label || n);
+    const which = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]} are` : `${labels[0]} is`;
+    return h('p', { class: 'small flush row gap-s', style: 'align-items:flex-start', 'data-hw': 'noisy' }, h('span', { class: 'dot warn', 'aria-hidden': 'true', style: 'margin-top:6px' }),
+      h('span', null, `Too noisy: ${which} changing over 200 times a second, so ${labels.length > 1 ? 'they are' : 'it is'} ignored for 10 seconds. Check the wiring: a loose wire, or an input with no pull-up or pull-down, can do this.`));
+  }
   return null;
 }
 

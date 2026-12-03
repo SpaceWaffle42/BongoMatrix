@@ -139,6 +139,8 @@ class Child:
         hardware = sys.modules.get("bongo.hardware.service")   # (only ever loaded while Hardware is on)
         if hardware is not None and (path := hardware.socket_for(self.spec)):
             spec["hardware"] = path               # the hardware broker's socket, for a module given a pin or a device
+        elif getattr(hardware, "_running", None) is None:   # (not loaded, or switched off)
+            spec["hardware_off"] = True           # (its direct access says "hardware is off": HardwareError)
         try:
             if jail.can_shut_in():
                 Path(spec["stage"]).mkdir(mode=0o700, exist_ok=True)
@@ -357,6 +359,19 @@ def stop(module_id: str):
         c.retired = True
         with c.lock:
             c.stop()
+
+
+def renew(module_id: str) -> None:
+    """End its process now, if it is running, so the next screen or tick starts it afresh with what it is given then
+    (the hardware broker's socket, switched on or off: bongo/hardware/service.py). Not a crash: its background task's
+    ``stop`` is called first, and its screens start again in the new process."""
+    c = CHILDREN.get(module_id)
+    if c is None or not c.alive():
+        return
+    from bongo.sandbox import background
+    background.goodbye(module_id)
+    with c.lock:
+        c.stop()
 
 
 def stop_all():

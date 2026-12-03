@@ -1459,6 +1459,17 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                     f["now"] = reading_text(f["kind"], got[f["kind"]]["value"])
         return card
 
+    def hardware_trouble(module_id: str) -> dict:
+        """While the hardware helper runs: whether the module's direct access is paused for 30 minutes ("paused") and
+        which of its inputs are ignored for firing too often ("noisy": their names), from what the box shows."""
+        import sys
+        if "bongo.hardware.service" not in sys.modules:
+            return {}
+        given = hardware_box().get("given") or {}
+        mine = {k.split("/", 1)[1]: v for k, v in given.items() if k.split("/", 1)[0] == module_id and isinstance(v, dict)}
+        return {"paused": any(v.get("trouble") == "paused" for v in mine.values()),
+                "noisy": sorted(n for n, v in mine.items() if v.get("trouble") == "noisy")}
+
     def module_card(module_id):
         from bongo import abilities
         from bongo.sandbox import gate as gates
@@ -1472,7 +1483,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                 "on": module_id not in cfg.modules_off(config), "background": bool(asked.get("background")),
                 **sensor_now(hardware_headers(abilities.STORE.public(module_id, asked, config.get("panel"))), module_id),   # (a secret is only ever "set" or not)
                 # "Hardware is off on this Matrix" while it is (its pins and addresses can still be given)
-                **({"hardware": {**abilities.review(asked, cfg.hardware_enabled(config)), "asked": asked["hardware"]}}
+                **({"hardware": {**abilities.review(asked, cfg.hardware_enabled(config)), "asked": asked["hardware"],
+                                 **hardware_trouble(module_id)}}
                    if abilities.asks_hardware(asked) else {}),
                 "status": abilities.STORE.status(module_id) if asked.get("background") else None,
                 # the address it last connected to, or why the gate didn't let it through

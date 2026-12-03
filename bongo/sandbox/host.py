@@ -11,6 +11,8 @@ It answers, over stdin/stdout (``wire.py``):
     {"op": "close", "h"}  /  {"op": "bye"}
 (A render's answer also carries "stay": bool, the screen's ``Style.stay``: something is live, keep the panel.
 "readings": the known kinds it may read, ``Context.reading``; "presses": its buttons' presses while off the panel.)
+Direct access to hardware (``Background.hw``) goes from here straight to the hardware broker's socket, not over stdin:
+``hardware_call``.
 """
 from __future__ import annotations
 
@@ -134,6 +136,113 @@ def home_connect(timeout: float = 5.0):
         raise
 
 
+# -- direct access to hardware (``bongo.module.Hardware``, hardware-scoping.md sections 4 and 6) ----------------------------
+# Only from the module's background task: ``_Task`` opens the door around its calls (one thread serves the module,
+# so a screen's render can never run while it is open). That door is a guard-rail, not enforcement: it lives in the
+# module's own process, whose code could open it or reach the socket itself; the broker enforces (grants, limits, the
+# 1 s deadline). The broker's socket is bound into the jail only for an
+# installed module whose owner agreed to its direct access, and only while Hardware runs ("hardware" in the spec;
+# "hardware_off" while it is off). Switching Hardware on or off restarts such a module's process (service.py), so the
+# socket it has is always the one that is there.
+HW_WAIT = 3.0                 # s for the broker's answer (it allows a call 1 s; the rest is the trip)
+_hw = {"open": False, "sock": None, "reader": None, "asked": 0}
+
+
+def _hw_refusal() -> tuple[str, str] | None:
+    """Why a call can't be made at all, or None: (reason, words)."""
+    trial = SPEC is not None and str(SPEC.get("id", "")).startswith("try-")   # (addons.TRIAL_PREFIX: the import's test screen)
+    if SPEC is None or trial:
+        return "preview", "not on a preview"
+    if not _hw["open"]:
+        return "screen", "only from a background task"
+    if SPEC.get("hardware_off"):
+        return "off", "hardware is off"
+    if not SPEC.get("hardware"):
+        return "refused", "refused"
+    return None
+
+
+def _hw_close() -> None:
+    sock, _hw["sock"], _hw["reader"] = _hw["sock"], None, None
+    if sock is not None:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _hw_connect() -> None:
+    from bongo.hardware import wire as hw_wire
+    from bongo.module import HardwareError
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(HW_WAIT)
+        s.connect(SPEC["hardware"])
+        _hw["sock"], _hw["reader"] = s, hw_wire.Reader(s.fileno(), hw_wire.MOST_MODULE * 4)
+        hello = _hw_exchange({"op": "hello", "module": SPEC["id"]})
+    except BaseException:
+        _hw_close()
+        raise
+    if hello.get("ok") is not True:           # (not this module's to use, or too many connections)
+        _hw_close()
+        reason = hello.get("reason") if hello.get("reason") in hw_wire.REASONS else "refused"
+        raise HardwareError(reason, hw_wire.REASONS[reason])
+
+
+def _hw_exchange(msg: dict) -> dict:
+    from bongo.hardware import wire as hw_wire
+    _hw["asked"] = _hw["asked"] % (2 ** 31 - 2) + 1
+    msg = {"id": _hw["asked"], **msg}
+    _hw["sock"].sendall(hw_wire.encode(msg, hw_wire.MOST_MODULE))
+    while True:
+        reply = _hw["reader"].read(idle=HW_WAIT)
+        if reply.get("id") == msg["id"]:         # (any other: a stale answer, dropped)
+            return reply
+
+
+def hardware_call(op: str, name: str) -> dict:
+    """One request to the broker for the module's device ``name``: the reply (``value`` or ``events``), or
+    ``HardwareError``. Reconnects once if the connection it had has gone (the broker closes an idle one)."""
+    from bongo.module import HardwareError
+    if why := _hw_refusal():
+        raise HardwareError(*why)
+    from bongo.hardware import wire as hw_wire
+    if not isinstance(name, str) or not hw_wire.NAME.fullmatch(name):   # (off the wire's rules: the broker would hang up)
+        raise HardwareError("refused")
+    unavailable = HardwareError("unavailable", hw_wire.REASONS["unavailable"])
+    reply = None
+    for attempt in (0, 1):
+        fresh = _hw["sock"] is None
+        try:
+            if fresh:
+                _hw_connect()
+            reply = _hw_exchange({"op": op, "pin": name})
+            break
+        except HardwareError:
+            raise
+        except TimeoutError:
+            _hw_close()
+            raise HardwareError("timed out") from None
+        except (OSError, hw_wire.WireError):     # (gone, refused, or something off the wire's rules)
+            _hw_close()
+            if fresh or attempt:
+                raise unavailable from None
+    if reply.get("ok") is not True:
+        reason = reply.get("reason") if reply.get("reason") in hw_wire.REASONS else "unavailable"
+        raise HardwareError(reason, hw_wire.REASONS[reason])
+    if op == "gpio_value":
+        value = reply.get("value")
+        return {"value": value if value in (0, 1) and not isinstance(value, bool) else 0}
+    import time
+    now = time.time()
+    events = []
+    for e in (reply.get("events") if isinstance(reply.get("events"), list) else [])[:64]:
+        ago = e.get("ago") if isinstance(e, dict) else None
+        if isinstance(ago, (int, float)) and not isinstance(ago, bool) and 0 <= ago <= 3600 and e.get("edge") in ("rising", "falling"):
+            events.append({"edge": e["edge"], "at": now - ago})   # (a duration on the wire: each side has its own clock)
+    return {"events": events}
+
+
 def load(folder: str, module_id: str):
     """The folder's ``MODULE``, imported as a package of its own (``bongo_ext_<id>``)."""
     name = f"bongo_ext_{module_id}"
@@ -184,26 +293,30 @@ class _Task:
         settings = msg.get("settings") if isinstance(msg.get("settings"), dict) else {}
         changed, self.given = settings != self.given, settings   # (not SETTINGS: a screen may have been handed the new ones first)
         SETTINGS = settings
-        if self.task is None:
-            panel = Panel()
-            task = self.module.background(dict(settings), panel)
-            task.start()
-            self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
-        elif changed:
-            self.task.settings = dict(settings)
-            self.task.settings_changed()
-        task, panel = self.task, self.panel
-        panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
-        task._readings = clean_readings(msg.get("readings"))
-        now = dt.datetime.fromisoformat(msg["now"])
-        presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
+        _hw["open"] = True                            # (its devices may be used from here: the background task only)
         try:
-            for name in presses[:MOST_PRESSES]:   # (its buttons, pressed while none of its screens was on the panel)
-                if isinstance(name, str):
-                    task.press(name)
-            task.tick(now)
+            if self.task is None:
+                panel = Panel()
+                task = self.module.background(dict(settings), panel)
+                task.start()
+                self.task, self.panel = task, panel       # (only once it has started: one that fails is tried again)
+            elif changed:
+                self.task.settings = dict(settings)
+                self.task.settings_changed()
+            task, panel = self.task, self.panel
+            panel.status, panel.refused = msg.get("panel"), list(msg.get("refused") or [])
+            task._readings = clean_readings(msg.get("readings"))
+            now = dt.datetime.fromisoformat(msg["now"])
+            presses = msg.get("presses") if isinstance(msg.get("presses"), list) else []
+            try:
+                for name in presses[:MOST_PRESSES]:   # (its buttons, pressed while none of its screens was on the panel)
+                    if isinstance(name, str):
+                        task.press(name)
+                task.tick(now)
+            finally:
+                asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
         finally:
-            asked, panel._asked = panel._asked, []    # what it asked for before failing still counts for nothing
+            _hw["open"] = False
         status = getattr(task, "_status", None)
         return {"ok": True, "every": _every(task.every), "status": status if isinstance(status, dict) else None,
                 "commands": _plain(asked)}

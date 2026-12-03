@@ -61,11 +61,14 @@ def start(load, fake: dict | None = None, enforced: bool | None = None):
         supervisor.start()
         _running = (supervisor, broker)
         log.info("hardware: on (experimental, untested on real hardware)")
-    atexit.register(stop)
+        atexit.register(stop, False)
+    renew_children()
     return _running
 
 
-def stop() -> None:
+def stop(renew: bool = True) -> None:
+    """Switched off (``renew``: the modules with direct access start afresh, to be told "hardware is off"), or the
+    Matrix is stopping (``renew`` False)."""
     global _running
     with _lock:
         running, _running = _running, None
@@ -76,6 +79,28 @@ def stop() -> None:
         broker.stop()
         supervisor.stop()
         log.info("hardware: off")
+        if renew:
+            renew_children()
+
+
+def renew_children() -> None:
+    """Switching Hardware on makes a new broker socket, and switching it off takes it away; a module's process has the
+    one that was there when it started (bound into its jail). So the running processes of the modules whose owner
+    agreed to direct access are ended and start again at their next screen or tick, with the socket as it is now
+    (``remote.renew``). Done in the background: a save never waits on a module's ``stop``."""
+    import sys
+    remote = sys.modules.get("bongo.sandbox.remote")
+    if remote is None or not remote.CHILDREN:
+        return
+    from bongo import abilities, addons
+    try:
+        installed = addons.installed()
+    except Exception:  # noqa: BLE001 - nothing to renew if the list can't be read
+        return
+    for module_id in list(remote.CHILDREN):
+        info = installed.get(module_id)
+        if isinstance(info, dict) and abilities.raw_granted(info):
+            threading.Thread(target=remote.renew, args=(module_id,), daemon=True, name=f"hardware-renew-{module_id}").start()
 
 
 def wake() -> None:
@@ -90,7 +115,7 @@ def socket_for(spec: dict) -> str | None:
     bound into its jail; else None. Keyed on the child's own id only (``spec["id"]``), never ``module_id``, so the
     import's try-out of an installed module never gets it. Decided from the record, not from the broker's live grants,
     so a child started before the helper's first configure still gets it. A child started while Hardware was off has
-    none: switching it on makes a new socket, and running children get it when they next start (step 9a)."""
+    none: switching it on makes a new socket, so those children are started afresh then (``renew_children``)."""
     running = _running
     if running is None or running[1].server is None:
         return None
@@ -105,7 +130,8 @@ def status() -> dict:
     States: "running", "starting", "unavailable" (with the reason), "stuck" (the bus seems stuck: check the wiring).
     The known kinds (step 8) add "sensors" ({id: {"ok", "values", "reason"?, "age"?}} for the shared sensors the helper
     reads), "routes" ({module: {kind: sensor id}}) and "given" ({"module/name": {"state": "ok" | "error", "state_text"?}}
-    for what is given to modules: "answering", or why it isn't given)."""
+    for what is given to modules: "answering", or why it isn't given). Direct access (step 9a) adds "trouble": "noisy"
+    (an input ignored for 10 s for firing over 200 times a second) or "paused" (the module's 30-minute bar)."""
     running = _running
     if running is None:
         return {"helper": None, "can_scan": False, "scan": None, "refused": [], "sensors": {}, "routes": {}, "given": {}}
@@ -132,6 +158,12 @@ def status() -> dict:
                     if g["kind"] == "i2c" and (owner, name) in broker.answered:
                         one = ({"state": "ok", "state_text": "answering"} if broker.answered[(owner, name)]
                                else {"state": "error", "state_text": "not answering"})
+                    account = broker.accounts.get(owner)
+                    if g["kind"] != "button" and account is not None and account.paused_until > now:
+                        one = {"state": "error", "state_text": "paused for 30 minutes: it kept the I2C bus busy",
+                               "trouble": "paused"}
+                    elif g["kind"] == "gpio_in" and account is not None and account.muted.get(name, 0) > now:
+                        one = {"state": "error", "state_text": "too noisy: ignored for 10 seconds", "trouble": "noisy"}
                     given[f"{owner}/{name}"] = one
         for r in supervisor.refused:
             given[f"{r['owner']}/{r['name']}"] = {"state": "error", "state_text": f"not given: {r['reason']}"}

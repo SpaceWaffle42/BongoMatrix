@@ -433,6 +433,10 @@ class Broker:
                 by_pin[g["pin"]] = (g["owner"], g["name"], g["kind"])
         with self.lock:
             self.grants, self.by_pin = grants, by_pin
+            for owner, account in self.accounts.items():     # (edges of an input no longer given are forgotten)
+                kept = {n for n, g in grants.get(owner, {}).items() if g["kind"] == "gpio_in"}
+                for name in [n for n in account.edges if n not in kept]:
+                    del account.edges[name]
 
     def pushed(self, msg: dict) -> None:
         if msg["op"] == "press":
@@ -635,6 +639,8 @@ class Broker:
 
     def _gpio(self, module: str, account: _Account, grant, msg: dict) -> dict:
         now = time.monotonic()
+        if account.paused_until > now:                       # (the 30-minute bar is on all its direct access)
+            return wire.failure(msg["id"], "paused")
         if grant is None or grant["kind"] != "gpio_in":
             return wire.failure(msg["id"], "refused")
         _recent(account.gpio_calls, 1.0, now)

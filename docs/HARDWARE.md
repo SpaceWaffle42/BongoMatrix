@@ -45,18 +45,48 @@ nothing with them: a part you wire up does nothing until a module uses it.
   share one process. Other modules' screens are never affected.
 - **Limits** (v1, tuned later from real reports): 32-byte writes, 64-byte reads, 5 transactions a second, one
   request at a time, 10 % of bus time over 10 s (25 % for all modules together). A module that keeps wedging the
-  bus loses direct access for 30 minutes, and its card says so (steps 7 and 9b: not built yet).
+  bus loses direct access for 30 minutes, inputs included, and its card says so.
 - **Risky addresses** are allowed with a warning the owner sees: EEPROMs at 0x50-0x57 ("It can overwrite the data
   stored on this chip") and 0x36, 0x6A and 0x6B, which are often power or charging chips. They are never suggested
   as defaults. Say in your description why you need one.
 - **What you can break.** Your module can change its own device's settings, wear out its stored settings, move it to
   another address or leave it stuck until a power cycle. Some of that can be permanent: overwritten EEPROM data,
   one-time-programmable bits, lost calibration. The owner is told this at the second tick.
-- **Previews** (steps 8 and 9: not built yet). The import's try-out gets sample readings (21.5 °C, 45 %, 1013 hPa,
-  300 lx) and no direct access (`HardwareError("not on a preview")`). A dashboard preview of an installed module
-  shares its live process, so it may show what your background task really read.
-- **Hardware off.** Your module still installs and runs. Once the calls exist (steps 8 and 9), they get
-  `HardwareError("hardware is off")`.
+- **Previews.** The import's try-out gets sample readings (21.5 °C, 45 %, 1013 hPa, 300 lx) and no direct access
+  (`HardwareError("not on a preview")`). A dashboard preview of an installed module shares its live process, so it
+  may show what your background task really read.
+- **Hardware off.** Your module still installs and runs; its direct access gets `HardwareError("hardware is off")`.
+  Switching Hardware on or off restarts your module's process (your background task's `stop`, then `start` again).
+
+## Inputs (`gpio_in`, step 9a)
+
+From your background task (`start`, `tick`, `press`, `settings_changed`), by the name in your `bongo-module.json`:
+
+```python
+from bongo.module import Background, HardwareError   # HardwareError is an OSError
+
+class Door(Background):
+    every = 2
+
+    def tick(self, now):
+        try:
+            for event in self.hw.events("door"):      # edges since the last call, oldest first
+                self.report("open" if event["edge"] == "rising" else "shut")
+            level = self.hw.value("door")             # 1 (high) or 0 (low), now
+        except HardwareError as error:
+            self.report(f"Door switch: {error}", ok=False)
+```
+
+- An event is `{"edge": "rising" | "falling", "at": a timestamp, as time.time()}`. Edges closer than 5 ms are one
+  (debounced). The last **64** per input are kept between your calls; older ones are dropped.
+- An input that changes **over 200 times a second** is ignored for 10 seconds: your calls get "too noisy", and your
+  card and the Hardware box say so. A floating input (no pull) or a loose wire usually does this.
+- Up to 20 requests a second, one at a time. A call from a screen, or from your task's `stop`, gets
+  `HardwareError("only from a background task")`. That is a guard-rail, not a wall: it lives in your own process, so
+  code could get round it. What is enforced is the Matrix's side: only what the owner gave, the limits above, 1 s a call.
+- A name that isn't one your `bongo-module.json` could list (lower case, up to 32 characters) gets "refused".
+- `error.reason` is a short key: "refused" (not given, or not agreed to), "busy", "timed out", "unavailable", "off",
+  "too fast", "too noisy", "paused", "one at a time", "preview" or "screen".
 
 ## Flicker: nobody has measured it
 
