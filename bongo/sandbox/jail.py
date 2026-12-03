@@ -67,23 +67,30 @@ def run_dir() -> Path:
 
 def spawn(spec: dict) -> subprocess.Popen:
     """Start a child for one module. ``spec``: id, dir (its code), data (its writable folder), uid, net ("gate"
-    or "open"), gate (the gate's socket). The child is sent ``spec`` first, then the usual messages."""
+    or "open"), gate (the gate's socket). The child is sent ``spec`` first, then the usual messages. With ``kind``
+    "helper" it is the hardware helper instead (no folder of its own; its user is always ``HELPER_UID``)."""
     from bongo.sandbox import wire
 
     shut = can_shut_in()
     spec = {**spec, "jail": shut, "root": str(ROOT)}
-    data = Path(spec["data"])
-    data.mkdir(parents=True, exist_ok=True)
-    if shut:
-        os.chown(data, spec["uid"], spec["uid"])
-        data.chmod(0o700)
-    boot = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from bongo.sandbox.host import main; main()"
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp" if shut else str(data), "LANG": "C.UTF-8",
+    helper = spec.get("kind") == "helper"         # the hardware helper (bongo/hardware/helper.py): no data folder
+    if helper:
+        spec.pop("data", None)
+        data = Path(tempfile.gettempdir())
+        boot = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from bongo.hardware.helper import main; main()"
+    else:
+        data = Path(spec["data"])
+        data.mkdir(parents=True, exist_ok=True)
+        if shut:
+            os.chown(data, spec["uid"], spec["uid"])
+            data.chmod(0o700)
+        boot = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from bongo.sandbox.host import main; main()"
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp" if shut or helper else str(data), "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
     if not shut and "BONGO_FONTS" in os.environ:
         env["BONGO_FONTS"] = os.environ["BONGO_FONTS"]
     child = subprocess.Popen([sys.executable, "-I", "-c", boot], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, env=env, cwd="/" if shut else str(data), close_fds=True,
+                             stderr=subprocess.PIPE, env=env, cwd="/" if shut or helper else str(data), close_fds=True,
                              start_new_session=True)
     wire.send(child.stdin, spec)
     return child
@@ -106,8 +113,9 @@ def _processes_of(uid: int):
 
 
 def kill_user(uid: int) -> None:
-    """End every process running as a module's user (anything it started, however it was started)."""
-    if not can_shut_in() or uid < 61000:
+    """End every process running as a module's user, or the hardware helper's (anything it started, however it was
+    started). Any other user is never touched."""
+    if not can_shut_in() or not _ours(uid):
         return
     import signal
     for _ in range(20):
@@ -124,8 +132,13 @@ def kill_user(uid: int) -> None:
 
 
 def memory_of(uid: int) -> int:
-    """Bytes of memory in use by a module's user (all its processes)."""
-    return sum(rss for _, rss in _processes_of(uid)) if can_shut_in() and uid >= 61000 else 0
+    """Bytes of memory in use by a module's user, or the hardware helper's (all its processes)."""
+    return sum(rss for _, rss in _processes_of(uid)) if can_shut_in() and _ours(uid) else 0
+
+
+def _ours(uid) -> bool:
+    """A module's user (61000 and up) or the hardware helper's (``HELPER_UID``): the only users these may act on."""
+    return isinstance(uid, int) and not isinstance(uid, bool) and (uid >= 61000 or uid == HELPER_UID)
 
 
 MOST_ENTRIES = 20000                             # files and folders a module's data folder may hold (millions of empty ones
@@ -271,6 +284,8 @@ def _views(spec: dict) -> list[tuple[str, str, bool]]:
         out.append((spec["data"], spec["data"], True))
     if spec.get("gate") and spec.get("kind") != "helper":   # the gate's socket alone (reaching it; it checks who's asking)
         out.append((spec["gate"], spec["gate"], False))
+    if spec.get("hardware") and spec.get("kind") != "helper" and os.path.exists(spec["hardware"]):
+        out.append((spec["hardware"], spec["hardware"], False))   # the hardware broker's socket (it checks who's asking)
     return out
 
 

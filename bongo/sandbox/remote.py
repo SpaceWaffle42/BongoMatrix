@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import select
+import sys
 import threading
 import time
 import weakref
@@ -135,6 +136,9 @@ class Child:
             g = gate()
             g.allow(self.spec["id"], self.spec.get("sites", []), self.spec["uid"])
             spec["gate"] = str(g.path)
+        hardware = sys.modules.get("bongo.hardware.service")   # (only ever loaded while Hardware is on)
+        if hardware is not None and (path := hardware.socket_for(self.spec)):
+            spec["hardware"] = path               # the hardware broker's socket, for a module given a pin or a device
         try:
             if jail.can_shut_in():
                 Path(spec["stage"]).mkdir(mode=0o700, exist_ok=True)

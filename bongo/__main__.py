@@ -182,6 +182,17 @@ def _hardware(config):
         sys.exit(f"bongo: {error}")
 
 
+def follow_hardware(config: dict, load) -> None:
+    """Settings > Device > Hardware (experimental): its helper and broker run only while it is on and the panel is up.
+    Off, nothing of the hardware support is imported, unless it was on a moment ago (then it is stopped)."""
+    if cfg.hardware_enabled(config) or "bongo.hardware.service" in sys.modules:
+        try:
+            from bongo.hardware import service
+            service.follow(config, load)
+        except Exception:  # noqa: BLE001 - hardware is never fatal: the panel plays on
+            logging.warning("hardware couldn't be started", exc_info=True)
+
+
 def sleeping_now(config_path) -> bool:
     """Whether the saved config says it is the Matrix's sleep hours right now (False: no sleep hours, or a config that can't say)."""
     try:
@@ -445,6 +456,7 @@ def main(argv=None) -> int:
     import threading
     live.panel_up = True
     live.beat()   # starting up doesn't count against it
+    follow_hardware(config, lambda: cfg.load(Path(args.config)))   # (now the panel is up, before any module's child starts)
     from bongo import addons as _addons
     _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
@@ -458,6 +470,7 @@ def main(argv=None) -> int:
     atexit.register(background.stop_all)
     threading.Thread(target=live.watch, args=(threading.Event(),), daemon=True, name="watchdog").start()
     def play_config(config, first):
+        follow_hardware(config, lambda: cfg.load(Path(args.config)))   # (after the panel is up; off: nothing loads)
         schedule = Schedule.from_config(config)
         if not first:
             schedule.boot = None  # the boot screen plays once, not after a dashboard save
