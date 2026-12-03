@@ -301,6 +301,11 @@ def main(argv=None) -> int:
     update = sub.add_parser("update", help="check for, or install, a new version (see bongo/update.py)")
     update.add_argument("--apply", action="store_true", help="install it (the updater service runs this)")
     update.add_argument("--config", default=str(cfg.DEFAULT_PATH))
+    hardware = sub.add_parser("hardware", help="extra hardware for imported modules (experimental, untested on real hardware)")
+    hardware_sub = hardware.add_subparsers(dest="hardware_command", required=True)
+    selftest = hardware_sub.add_parser("selftest", help="a report on the pins, the I2C bus and the helper, to send with Logs")
+    selftest.add_argument("--config", default=str(cfg.DEFAULT_PATH))
+    selftest.add_argument("--fake", metavar="FILE", help="use a fake bus described in FILE (for trying it out)")
     run = sub.add_parser("run")
     run.add_argument("--config", default=str(cfg.DEFAULT_PATH))
     args = parser.parse_args(argv)
@@ -356,6 +361,11 @@ def main(argv=None) -> int:
     if args.command == "list":
         for module in modules.values():
             print(f"{module.id:<16} {module.name:<20} styles: {', '.join(module.styles)}")
+        return 0
+
+    if args.command == "hardware":
+        from bongo.hardware import selftest   # (only when asked for: the switch decides what it may touch)
+        print(selftest.report(cfg.load(args.config), fake_path=args.fake))
         return 0
 
     if args.command == "update":
