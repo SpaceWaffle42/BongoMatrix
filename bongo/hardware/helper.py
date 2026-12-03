@@ -260,15 +260,22 @@ class Helper:
             return wire.failure(msg["id"], wire.reason_for_errno(error.errno))
 
     def op_readings(self, msg: dict) -> dict:
-        """Read every shared sensor once: {id: {"ok", "values": {kind: value}, "reason"?}}."""
-        from bongo.hardware.drivers import DriverError
+        """Read every shared sensor once: {id: {"ok", "values": {kind: value}, "reason"?}}.
+        A read that fails, or gives a value that is not finite or not plausible (``drivers.plausible``), is "bad data";
+        that sensor's driver is then made afresh, so what it had kept (the BME280's trimming, the AHT20's start) is read
+        again next time."""
+        from bongo.hardware import drivers
         out = {}
         for sensor_id, sensor in list(self.sensors.items()):
             try:
                 values = sensor["drv"].read()
+                if not drivers.plausible(values):
+                    raise drivers.DriverError("bad data")
                 out[sensor_id] = {"ok": True, "values": {k: round(float(v), 2) for k, v in values.items()}}
-            except DriverError as error:
-                out[sensor_id] = {"ok": False, "values": {}, "reason": error.reason if error.reason in wire.REASONS else "unavailable"}
+            except Exception as error:  # noqa: BLE001 - one sensor's trouble is that sensor's alone
+                reason = getattr(error, "reason", "bad data")
+                out[sensor_id] = {"ok": False, "values": {}, "reason": reason if reason in wire.REASONS else "unavailable"}
+                sensor["drv"] = self._driver(sensor["driver"], sensor["address"])
         return {"id": msg["id"], "ok": True, "readings": out}
 
     def op_scan(self, msg: dict) -> dict:

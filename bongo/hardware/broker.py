@@ -206,7 +206,7 @@ class Supervisor:
                             log.warning("hardware: the I2C bus seems stuck: check the wiring")
                     self.on_push(msg)
                     continue
-                reply = wire.check_reply(msg)
+                reply = wire.check_reply(wire.clean_readings(msg))   # (a bad reading is that sensor's, never the helper's end)
             except wire.WireError as error:
                 log.warning("hardware: the helper sent something it shouldn't (%s); it is stopped", error)
                 return
@@ -282,8 +282,11 @@ class Supervisor:
             refused_ids = {r["id"] for r in self.sensors_refused}
             if [s["id"] for s in sensors if s["id"] not in refused_ids] != [s["id"] for s in self.sensors]:
                 self.read_now.set()                               # (a sensor set up just now: read it at once)
+            was = {s["id"]: (s["driver"], s["address"]) for s in self.sensors}
             self.sensors = [s for s in sensors if s["id"] not in refused_ids]
-            self.readings = {k: v for k, v in self.readings.items() if k in {s["id"] for s in self.sensors}}
+            now = {s["id"]: (s["driver"], s["address"]) for s in self.sensors}
+            # (a sensor gone, or another chip under the same id: what was read of it is forgotten)
+            self.readings = {k: v for k, v in self.readings.items() if k in now and was.get(k) == now[k]}
             for r in self.refused:
                 log.info("hardware: %s's %s isn't given: %s", r["owner"], r["name"], r["reason"])
             for r in self.sensors_refused:

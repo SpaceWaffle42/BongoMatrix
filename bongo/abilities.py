@@ -879,14 +879,15 @@ class Sensors:
             kept = json.loads(self.file().read_text())
         except (OSError, ValueError):
             return []
+        listed = kept.get("sensors") if isinstance(kept, dict) else None
         out, seen = [], set()
-        for s in (kept.get("sensors") if isinstance(kept, dict) else None) or []:
+        for s in listed if isinstance(listed, list) else []:
             try:   # (a damaged entry is left out: it is never read)
                 ok = (isinstance(s, dict) and isinstance(s.get("id"), str) and re.fullmatch(r"sensor[0-9]{1,3}", s["id"])
                       and s.get("driver") in rules.DRIVERS and isinstance(s.get("name"), str)
                       and rules.parse_address(s.get("address")) in rules.DRIVERS[s["driver"]]["addresses"]
                       and s["id"] not in seen and f"0x{rules.parse_address(s['address']):02x}" not in {x["address"] for x in out})
-            except ValueError:
+            except (ValueError, TypeError):
                 ok = False
             if ok:
                 seen.add(s["id"])
@@ -894,10 +895,20 @@ class Sensors:
                              "address": f"0x{rules.parse_address(s['address']):02x}"})
         return out[:MOST_SENSORS]
 
-    def _save(self, sensors: list) -> None:
+    def _used(self) -> int:
+        """The highest id number ever given (kept in the file), so an id is never given to another chip."""
+        try:
+            kept = json.loads(self.file().read_text())
+            last = kept.get("last") if isinstance(kept, dict) else 0
+            return last if isinstance(last, int) and not isinstance(last, bool) and 0 <= last <= 999 else 0
+        except (OSError, ValueError):
+            return 0
+
+    def _save(self, sensors: list, last: int | None = None) -> None:
         from bongo import private
-        if sensors:
-            private.write(self.file(), json.dumps({"sensors": sensors}, indent=1))
+        last = self._used() if last is None else last
+        if sensors or last:
+            private.write(self.file(), json.dumps({"sensors": sensors, "last": last}, indent=1))
         else:
             self.file().unlink(missing_ok=True)
 
@@ -941,9 +952,11 @@ class Sensors:
             if given is not None:
                 raise Problem(f"{text} is given to {given['module_name']} for direct access: clear it in that module's card first")
             used = {s["id"] for s in sensors}
-            sensor = {"id": next(f"sensor{k}" for k in range(1, 1000) if f"sensor{k}" not in used), "name": name,
-                      "driver": driver, "address": text}
-            self._save(sensors + [sensor])
+            last = max([self._used()] + [int(i[6:]) for i in used])
+            # (never an id given before, so a card's choice can't come to mean another chip; past 999, a free one)
+            number = last + 1 if last < 999 else next(k for k in range(1, 1000) if f"sensor{k}" not in used)
+            sensor = {"id": f"sensor{number}", "name": name, "driver": driver, "address": text}
+            self._save(sensors + [sensor], max(last, number))
             return sensor
 
     def rename(self, sensor_id: str, name) -> None:

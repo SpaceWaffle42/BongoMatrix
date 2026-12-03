@@ -224,6 +224,19 @@ def check_reply(msg) -> dict:
     return msg
 
 
+def clean_readings(msg) -> dict:
+    """A reply's "readings" with any sensor's entry that breaks the schema made a failure ("bad data"), so one bad
+    reading is that sensor's alone and never stops the helper (the reply is then checked as usual)."""
+    if not isinstance(msg, dict) or "readings" not in msg:
+        return msg
+    got = msg["readings"]
+    if not isinstance(got, dict) or len(got) > MOST_SENSORS:
+        return {**msg, "readings": {}}
+    fixed = {k: (r if _readings({k: r}) else {"ok": False, "values": {}, "reason": "bad data"})
+             for k, r in got.items() if _match(NAME)(k)}
+    return {**msg, "readings": fixed}
+
+
 def check_push(msg) -> dict:
     return check(msg, HELPER_PUSHES)
 

@@ -221,7 +221,7 @@ DRIVERS = {
     "sht4x": {"label": "SHT4x", "addresses": (0x44, 0x45, 0x46), "kinds": ("temperature", "humidity")},
     "aht20": {"label": "AHT20", "addresses": (0x38,), "kinds": ("temperature", "humidity")},
     "bme280": {"label": "BME280", "addresses": (0x76, 0x77), "kinds": ("temperature", "humidity", "pressure")},
-    "bh1750": {"label": "BH1750", "addresses": (0x23, 0x5C), "kinds": ("light",)},
+    "bh1750": {"label": "BH1750", "addresses": (0x23,), "kinds": ("light",)},   # (not 0x5C: the scan never looks there)
 }
 UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}
 

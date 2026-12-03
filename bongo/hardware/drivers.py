@@ -11,6 +11,7 @@ commands: clock stretching is unreliable on the Pi (section 2).
 """
 from __future__ import annotations
 
+import math
 import struct
 
 
@@ -218,6 +219,17 @@ class BH1750(Driver):
         if len(data) != 2:
             raise DriverError("bad data")
         return {"light": int.from_bytes(data, "big") / 1.2}
+
+
+# What a reading can be (each chip's datasheet range, a little wide): outside it, or not a finite number, the answer is
+# taken as bad data, never passed on (the BME280 has no CRC: a corrupt trimming value can give ~2e10 hPa).
+PLAUSIBLE = {"temperature": (-40.0, 125.0), "humidity": (0.0, 100.0), "pressure": (300.0, 1100.0), "light": (0.0, 70000.0)}
+
+
+def plausible(values: dict) -> bool:
+    """Every value a finite number of a known kind, within ``PLAUSIBLE``."""
+    return all(kind in PLAUSIBLE and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               and PLAUSIBLE[kind][0] <= v <= PLAUSIBLE[kind][1] for kind, v in values.items())
 
 
 CLASSES = {"sht3x": SHT3x, "sht4x": SHT4x, "aht20": AHT20, "bme280": BME280, "bh1750": BH1750}   # (rules.DRIVERS: the same)
