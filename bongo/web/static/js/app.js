@@ -24,6 +24,7 @@ const ROUTES = [
   [/^\/edit\/(\d+)$/, () => import('./editor.js')],
   [/^\/settings$/, () => import('./settings.js')],
   [/^\/modules\/([a-z0-9_]+)$/, () => import('./modpage.js')],   // a module's own settings page (Module.settings_page)
+  [/^\/m\/([a-z][a-z0-9_]{1,31})$/, () => import('./modframe.js')],   // an imported module's own page, sealed off (bongo/pages.py)
   [/^\/logs$/, () => import('./logs.js')],
   [/^\/pair$/, () => import('./pair.js')],
   [/^\/animator$/, async () => ({ render(view) {  // the animator page, framed in the dashboard
@@ -107,7 +108,7 @@ function showOffline(view, err) {
 }
 
 function paintNav(p) {
-  const active = p.startsWith('/edit') ? '/playlist' : p.startsWith('/modules/') ? '/settings' : p;
+  const active = p.startsWith('/edit') ? '/playlist' : p.startsWith('/modules/') || p.startsWith('/m/') ? '/settings' : p;
   const link = ([to, long, short, ic], cls) => h('a', {
     href: href(to), class: cls, 'data-route': to, 'aria-current': active === to ? 'page' : null, title: cls === 'tab' ? null : long,   // (the name, where the side menu is only icons: the Animator)
   }, icon(ic), h('span', null, cls === 'tab' ? short : long));

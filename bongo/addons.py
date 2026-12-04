@@ -134,7 +134,7 @@ def spec_for(module_id: str, info: dict) -> dict:
 
 
 def _readings(asked) -> dict:
-    """{"readings": the kinds of reading it asked for} for its child's spec, or nothing (hardware, module API 3)."""
+    """{"readings": the kinds of reading it asked for} for its child's spec, or nothing (hardware, module API 4)."""
     kinds = (((asked or {}) if isinstance(asked, dict) else {}).get("hardware") or {}).get("readings")
     return {"readings": list(kinds)} if kinds else {}
 
@@ -222,6 +222,8 @@ def public(module_id: str, info: dict, blocked: list[str] | None = None, hardwar
             "abilities": abilities.words(asked), "background": bool(asked.get("background")),
             "card": abilities.has_card(asked), "screens": bool((info.get("described") or {}).get("styles")),
             "status": abilities.STORE.status(module_id) if asked.get("background") else None,
+            # its page on the dashboard (bongo/pages.py): "Open <title>" on its row
+            **({"page": {"title": asked["page"]["title"], "path": f"/m/{module_id}"}} if asked.get("page") else {}),
             # what it asked of the hardware: whether Hardware is on here, and when its raw access was agreed to
             **({"hardware": {**abilities.review(asked, hardware_on), "agreed": info.get("hardware_agreed")}}
                if abilities.asks_hardware(asked) else {})}
@@ -398,7 +400,27 @@ def unpack(archive: Path, dest: Path, builtin_ids=(), folder: str | None = None)
     manifest = check_manifest(manifest, builtin_ids)
     if not (dest / "__init__.py").is_file():
         raise ImportProblem("it has no __init__.py beside its " + MANIFEST)
+    check_page(dest, manifest)
     return manifest
+
+
+def check_page(dest: Path, manifest: dict) -> None:
+    """A module with a page on the dashboard ("abilities": {"page": {"file": ...}}): that file is there, beside its
+    bongo-module.json, a plain file of at most 256 KB of UTF-8 text (bongo/pages.py)."""
+    from bongo import pages
+    page = (manifest.get("abilities") or {}).get("page")
+    if not page:
+        return
+    path = dest / page["file"]
+    if path.is_symlink() or not path.is_file():
+        raise ImportProblem(f'its page, {page["file"]} (in its {MANIFEST}), isn\'t beside its {MANIFEST}')
+    if path.stat().st_size > pages.MOST_FILE:
+        raise ImportProblem(f'its page, {page["file"]}, is over {pages.MOST_FILE >> 10} KB: a page is one file of at most '
+                            f'{pages.MOST_FILE >> 10} KB, with its CSS and JS inside')
+    try:
+        path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise ImportProblem(f'its page, {page["file"]}, isn\'t UTF-8 text') from None
 
 
 # -- fetching from GitHub ----------------------------------------------------------------------------------
@@ -524,6 +546,9 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
             raise ImportProblem(f'its MODULE.secrets names {wrong[0]}, which its {MANIFEST} doesn\'t give as a "text" setting with nothing in it')
         screens = set(described.get("defaults") or {}).union(*((s.get("defaults") or {}) for s in (described.get("styles") or {}).values()))
         described["secrets"] = [n for n in secret if n in screens or n not in {f["name"] for f in abilities.fields(asked)}]
+        styles_secret = [str(n) for s in (described.get("styles") or {}).values() if isinstance(s, dict) for n in s.get("secrets") or ()]
+        if why := abilities.page_conflict(asked, secret + styles_secret):   # (a page can reach the internet: no secrets)
+            raise ImportProblem(why)
         if described.get("help") is not None:   # its Help guide is shown in the dashboard: text, and https links only
             from bongo.schema import help_problems
             guide = described["help"]
@@ -532,6 +557,7 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
                 raise ImportProblem(f"its Help guide isn't right ({wrong[0]})")
         module = remote.build(described, spec)
         remote.CHILDREN[spec["id"]] = child
+        from bongo import popups
         when = dt.datetime.now().astimezone()
         frames = []
         for size in ((64, 32), (56, 26)):                   # the whole panel, and a panel with a frame round it
@@ -545,8 +571,8 @@ def try_out(dest: Path, manifest: dict, uid: int) -> tuple[dict, str]:
                     frame = style.render(when + dt.timedelta(seconds=k / 10))
                     if style.handle is None:
                         raise ImportProblem(f"its “{name.replace('_', ' ').capitalize()}” look stopped working ({child.error or 'see the Logs page'})")
-                    if size == (64, 32) and name == module.default_style:
-                        frames.append(frame)
+                    if size == (64, 32) and name == module.default_style:   # (a private look: a padlock in the review)
+                        frames.append(popups.stand_in(frame.size) if popups.is_private(style) else frame)
         return described, preview_gif(frames) if frames else None   # (None: it has no screens, only a background task)
     except remote.ChildError as error:
         raise ImportProblem(f"it didn't load: {error}") from None
@@ -605,7 +631,14 @@ class Job:
                        abilities=abilities.words(self.manifest.get("abilities")), new_abilities=self.new_abilities)
             if hardware := abilities.review(self.manifest.get("abilities"), hardware_on):
                 out["hardware"] = hardware   # experimental; off on this Matrix; the second tick for raw access
+            if tick := self.page_tick():
+                out["page_tick"] = tick      # its page's second tick (a new page: not one an installed version had)
         return out
+
+    def page_tick(self) -> str | None:
+        from bongo import abilities
+        had = (installed().get(self.manifest["id"]) or {}) if self.updating else {}
+        return abilities.page_tick(self.manifest.get("abilities"), had.get("abilities") if had.get("page_agreed") else None)
 
 
 JOBS: dict[str, Job] = {}
@@ -841,9 +874,10 @@ def drop(token: str) -> None:
         shutil.rmtree(staging() / token, ignore_errors=True)
 
 
-def install(token: str, modules: dict, raw_access: bool = False, by: str | None = None) -> dict:
+def install(token: str, modules: dict, raw_access: bool = False, by: str | None = None, page_access: bool = False) -> dict:
     """Keep a module that's been tried out: it goes in data/modules/<id> and into ``modules``. ``raw_access``: the
-    owner ticked the second tick (needed when it asks to talk to devices directly); ``by``: who did (recorded)."""
+    owner ticked the second tick (needed when it asks to talk to devices directly); ``page_access``: the page's second
+    tick (needed when it brings a page the installed version didn't have); ``by``: who did (recorded)."""
     from bongo.sandbox import remote
 
     with _lock:
@@ -861,6 +895,9 @@ def install(token: str, modules: dict, raw_access: bool = False, by: str | None 
         raw = abilities.raw_asked(job.manifest.get("abilities"))
         if raw and raw_access is not True:             # the second tick, every time a version asking for raw access is installed
             raise ImportProblem(abilities.raw_refusal(job.manifest.get("abilities")))
+        page_tick = job.page_tick()
+        if page_tick and page_access is not True:      # its page's second tick
+            raise ImportProblem(f"Tick “{page_tick.split('. ')[0]}” first.")
         job.state = "installing"                       # claimed, under the lock: a second press can't move it in again
         target = folder() / module_id
         old = target.with_name(f".{module_id}-old")
@@ -885,6 +922,10 @@ def install(token: str, modules: dict, raw_access: bool = False, by: str | None 
             info.pop("update", None)
             info.pop("sign_in", None)                  # (a token that works again)
             info.pop("hardware_agreed", None)
+            agreed = have.get("page_agreed")
+            info.pop("page_agreed", None)
+            if (info.get("abilities") or {}).get("page"):   # its page's tick, recorded (kept by an update that had it)
+                info["page_agreed"] = {"at": info["installed"], "by": by} if page_tick else agreed
             if raw:                                    # the second tick, recorded: when, by whom, and for which devices
                 info["hardware_agreed"] = {"at": info["installed"], "by": by, "raw": raw}
             state["modules"][module_id] = info

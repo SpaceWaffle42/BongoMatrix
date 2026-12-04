@@ -12,7 +12,7 @@ from bongo.module import Style
 from .art import H, W, at_size, floor_pieces, lit_night, load, missing, no_art
 from bongo.pets import wearing
 
-from . import decor, places, playdate, roam
+from . import decor, places, playdate, roam, rooms
 from .scenes import BANNER_SLIDE_MS, MODES, STRIDE, TAG_RISE_MS, record_loop, stage_for
 
 # The engine's 3x5 font: tiny, and the same on every panel.
@@ -141,13 +141,15 @@ def window(width: int, height: int, feet=None, tall: int = 18, above: int = 1, r
 PLAY = {"playing", "toy", "ball", "mouse"}   # scenes and free-roaming actions where she plays with her ball or toy mouse
 
 
-def on_panel(view: Image.Image, width: int, height: int) -> Image.Image:
+def on_panel(view: Image.Image, width: int, height: int, beyond: Image.Image | None = None) -> Image.Image:
     """``view`` as a frame of exactly the safe area's size (width x height): a bigger room's view is no larger than the room,
-    so on a wider or taller panel than the room it sits at the top left with dark round it, as the small places always have.
-    (The player lays overlays (the Wander pet, a ribbon) over a frame only when it is the size of the panel they are drawn for.)"""
+    so on a wider or taller panel than the room it sits at the top left with dark round it, as the small places always have,
+    or with ``beyond`` round it: the panel-sized part of a medium room's floor or lawn carried on past its edges
+    (_Scene.beyond). (The player lays overlays (the Wander pet, a ribbon) over a frame only when it is the size of the
+    panel they are drawn for.)"""
     if view.size == (width, height):
         return view
-    out = Image.new("RGB", (width, height))
+    out = Image.new("RGB", (width, height)) if beyond is None else beyond.convert("RGB")
     out.paste(view.crop((0, 0, min(width, view.width), min(height, view.height))))
     return out
 
@@ -342,6 +344,7 @@ class _Scene(Style):
         self.total = t
         self.lives = lifetimes(self.timeline, self.starts, self.total)
         self.camera, self.last_view = Camera(), None
+        self.surround = rooms.surround(self.settings["place"])   # a medium room's floor beyond it (None: dark)
         self.touching = {}   # "ball" / "toy" -> whether it is in front of her, while it touches her (things)
         frames = [f for a in self.art.animations.values() for f in a]   # her widest reach from her feet and her
         self.reach = (max(max(-f.dx, f.dx + f.image.width) for f in frames),   # tallest pose: the view keeps room
@@ -349,6 +352,18 @@ class _Scene(Style):
 
     def modes(self):
         return list(self.MODE)
+
+    def beyond(self, at, shot=None):
+        """The floor or lawn round a medium room on a panel wider or taller than it, for the view whose top-left corner
+        is ``at`` in the room: panel-sized, lit as the room is this frame (``shot``: its light, fading as the room
+        does; None: by day). None where there is none (dark), or when the room fills the panel."""
+        if getattr(self, "surround", None) is None or (self.ctx.width <= self.stage.w and self.ctx.height <= self.stage.h):
+            return None
+        box = (at[0], at[1], at[0] + self.ctx.width, at[1] + self.ctx.height)
+        pic = self.surround[shot.room if shot is not None else "day"].crop(box)
+        if shot is not None and shot.fade:
+            pic = Image.blend(self.surround[shot.fade[0]].crop(box), pic, shot.fade[1])
+        return pic
 
     def room(self, which, clock):
         """The room ("day", "empty", "night") at this moment, with the place's floor things moving."""
@@ -425,7 +440,8 @@ class _Scene(Style):
             overlay(draw, item, t - began, shot, ended - began, view, round(art.tuning.get("head", CAT_HEAD) * depth))
         if big:
             x0, y0 = self.last_view
-            return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height)
+            return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height,
+                            self.beyond((x0, y0), shot))
         return fit(img.convert("RGB"), self.ctx.width, self.ctx.height, feet, tall, above)
 
     # -- playdates (bongo/playdates.py arranges them; playdate.py plans and draws them) ----------------------------
@@ -529,7 +545,8 @@ class _Scene(Style):
             img = img.convert("RGB")
             self.place.front(img, clock, False)
         x0, y0 = view[:2]
-        return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height)
+        return on_panel(img.convert("RGB").crop((x0, y0, x0 + w, y0 + h)), self.ctx.width, self.ctx.height,
+                        self.beyond((x0, y0)))
 
     def away_frame(self, now, clock, matrix):
         """Her home while she's out: empty, the Sign on the wall, and now and then a banner saying where she is."""
@@ -546,7 +563,7 @@ class _Scene(Style):
             below = playdate.sign_spot(room.size)[1] + playdate.pieces()["sign"].height + 1   # (under the Sign)
             overlay(draw, ("banner", words), t, Shot("meow_sit", 0, (0, 0), None, "day", (), 1.0), life, (x0, below, w, h))
         self.last_view = view[:2]
-        return on_panel(room.convert("RGB").crop((x0, 0, x0 + w, h)), self.ctx.width, self.ctx.height)
+        return on_panel(room.convert("RGB").crop((x0, 0, x0 + w, h)), self.ctx.width, self.ctx.height, self.beyond((x0, 0)))
 
     def locate(self, now, clock):
         """Where the loop is at this moment: (ms on the loop's clock, which shot)."""

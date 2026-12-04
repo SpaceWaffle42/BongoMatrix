@@ -23,6 +23,7 @@ from PIL import Image
 from bongo import standins  # noqa: F401  (on import: no log line carries a secret, whatever a module prints)
 from bongo.module import Module, Style
 from bongo.sandbox import jail, wire
+from bongo.sandbox.host import WITHHELD
 
 log = logging.getLogger("bongo.modules")
 
@@ -119,6 +120,9 @@ class Child:
         self.used = time.monotonic()   # when a screen or preview last asked it for anything (``IDLE``)
         self.on_panel = False          # it has drawn a screen for the panel, not only previews
         self.kept = False              # it has a background task (bongo/sandbox/background.py): never stopped for being idle
+        self.frame_at = None           # when a screen of it last drew a frame for the panel (its page calls give way meanwhile)
+        self.frame_every = None        # ...and about how often it does (s), and the screens waiting to draw one just now:
+        self.framing: set = set()      # a page call waits for the frame due next (bongo/sandbox/background.py)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -392,7 +396,8 @@ class RemoteStyle(Style):
                      # not the Matrix's location (Settings): the import screen says a module can't see your settings,
                      # and where you live is one of them. A module that needs a place asks for it in its own settings
                      "seed": self.ctx.rng.getrandbits(32), "home": None, "calendar": self.ctx.calendar,
-                     "preview": self.ctx.preview}
+                     "preview": self.ctx.preview,
+                     "popup": getattr(self.ctx, "popup", None)}   # a pop-up's data (bongo/popups.py): None for a screen
         if self.spec.get("readings"):
             self.info["readings"] = self._readings()
         own = self.spec.get("settings")           # the module's own settings (its card in Settings), read-only
@@ -403,6 +408,8 @@ class RemoteStyle(Style):
             self.info["module_settings"] = own
         self._create()
 
+    failed = False      # it didn't start, or stopped answering (a pop-up then shows its words: bongo/popups.py)
+
     def _create(self):
         self.handle = None
         if not self.ctx.preview:
@@ -412,11 +419,20 @@ class RemoteStyle(Style):
             handle = header.get("h")
             if type(handle) is not int or not 0 <= handle < 1 << 31:
                 raise ChildError("it gave no usable screen number")
-            self.handle, self.generation = handle, self.child.generation
+            self.handle, self.generation, self.failed = handle, self.child.generation, False
+            self.private = self.private or header.get("private") is True   # (said by its setup: Style.private)
             weakref.finalize(self, self.child.close, self.handle, self.generation)
         except ChildError as error:
-            log.warning("module %s, %s: couldn't start: %s", self.spec["id"], self.style_name, self.child._said(error))
-            self.finished = True
+            if WITHHELD in str(error):
+                self.private = True     # (its process withheld why: a private look, or a pop-up's)
+            log.warning("module %s, %s: couldn't start: %s", self.spec["id"], self.style_name, self._why(error))
+            self.finished = self.failed = True
+
+    def _why(self, error) -> str:
+        """What went wrong, fit for the log: for a private look (Style.private) only that it did."""
+        if self.private or getattr(self.ctx, "popup", None) is not None:   # (a pop-up's: its data may be in it)
+            return "details withheld (a private look)"
+        return self.child._said(error)
 
     most_overrun = 60.0   # s an imported screen may stay past its time while busy (a built-in one: player.OVERRUN)
 
@@ -453,6 +469,8 @@ class RemoteStyle(Style):
         if self.handle is None:
             self.finished, self.stay = True, False
             return self.blank
+        if not self.ctx.preview:
+            self.child.framing.add(id(self))       # (a frame for the panel is waiting: page calls give way)
         try:
             msg = {"op": "render", "h": self.handle, "now": now.isoformat(), "hand_over_at": self.hand_over_at}
             if self.spec.get("readings"):            # (as the panel's status goes with a tick: hardware-scoping.md, 4)
@@ -462,10 +480,17 @@ class RemoteStyle(Style):
             if data is None or len(data) != self.ctx.width * self.ctx.height * 3:
                 raise ChildError("a frame of the wrong size")
             self.finished, self.busy = bool(header.get("finished")), bool(header.get("busy"))
+            self.private = bool(header.get("private"))   # (said with every frame: Style.private, bongo/popups.py)
             # (live: said afresh with every frame; only for a module allowed to, its spec's "stay": with abilities,
             # one whose bongo-module.json asks for it and whose owner was told so at import)
             self.stay, self.answered = bool(header.get("stay")) and self.spec.get("stay", True) is not False, time.monotonic()
             self.last = Image.frombytes("RGB", (self.ctx.width, self.ctx.height), data)
+            if not self.ctx.preview:
+                at, last = time.monotonic(), self.child.frame_at
+                if last is not None and at - last < 1.0:
+                    every = self.child.frame_every
+                    self.child.frame_every = at - last if every is None else every * 0.8 + (at - last) * 0.2
+                self.child.frame_at = at
             return self.last
         except Busy:
             # another screen of this module has its child (a preview being set up): this one is fine, it shows
@@ -474,10 +499,14 @@ class RemoteStyle(Style):
                 self.stay = False   # ...but it isn't kept on the panel for something it can no longer show
             return getattr(self, "last", self.blank)
         except ChildError as error:
-            log.warning("module %s, %s: %s", self.spec["id"], self.style_name, self.child._said(error))
+            if WITHHELD in str(error):
+                self.private = True     # (its own process says it is private: kept so, whatever comes next)
+            log.warning("module %s, %s: %s", self.spec["id"], self.style_name, self._why(error))
             self.handle = None
-            self.finished, self.stay = True, False   # stopped answering: it loses the panel at once, live or not
+            self.finished, self.stay, self.failed = True, False, True   # stopped answering: it loses the panel at once
             return self.blank
+        finally:
+            self.child.framing.discard(id(self))
 
 
 def _dict(value) -> dict:
@@ -492,7 +521,8 @@ def build(described: dict, spec: dict) -> Module:
             "spec": spec, "style_name": name, "defaults": s.get("defaults") or {}, "choices": s.get("choices") or {},
             "limits": {k: tuple(v) for k, v in (s.get("limits") or {}).items()}, "swatches": s.get("swatches") or {},
             "basic": tuple(s.get("basic") or ()), "group": s.get("group"), "fps": int(s.get("fps") or 10),
-            "secrets": tuple(s.get("secrets") or ())})
+            "secrets": tuple(s.get("secrets") or ()),
+            "popup_only": s.get("popup_only") is True, "private": s.get("private") is True})   # (bongo/popups.py)
     return Module(id=described["id"], name=described["name"], styles=styles, defaults=described.get("defaults") or {},
                   notes={str(k): str(v)[:MOST_NOTE] for k, v in _dict(described.get("notes")).items()},
                   description=described.get("description") or "", choices=described.get("choices") or {},

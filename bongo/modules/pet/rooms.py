@@ -128,9 +128,10 @@ class Room:
         """The floor row she counts as standing on up on piece ``name`` (one below its depth key: as at its foot)."""
         return next((key + 1 for key, *_, n in self.pieces if n == name), None)
 
-    def night(self):
-        """Lights out: dark and cool, lit softly around her bed."""
-        a = np.asarray(self.day(True), float)
+    def night(self, img=None):
+        """Lights out: dark and cool, lit softly around her bed (``img``: another picture in the room's coordinates, such
+        as the floor beyond it, lit the same way)."""
+        a = np.asarray(self.day(True) if img is None else img, float)
         h, w = a.shape[:2]
         ys, xs = np.mgrid[0:h, 0:w].astype(float)
         bx, by = self.stage.bed
@@ -305,3 +306,25 @@ def images(key: str) -> tuple:
     """(day, empty bowl, night) for a room, drawn once."""
     room = ROOMS[key]
     return room.day(True), room.day(False), room.night()
+
+
+@lru_cache(maxsize=1)
+def beyond_art() -> dict:
+    """The floor or lawn beyond each medium room that has it (tools/build_house_pets.py: ``rooms/beyond.json`` beside
+    ``rooms/beyond.webp.b64``): key -> picture in the room's own coordinates; {} in a checkout without it."""
+    index = art_file("rooms/beyond.json")
+    if not index.exists():
+        return {}
+    atlas = art._atlas("rooms/beyond")
+    return {k: atlas.crop((x, y, x + w, y + h)).convert("RGB") for k, (x, y, w, h) in json.loads(index.read_text()).items()}
+
+
+@lru_cache(maxsize=None)
+def surround(key: str) -> dict | None:
+    """What a screen shows round a medium room on a panel wider or taller than it (the room's own floor or lawn carried
+    on, not dark): {"day", "empty", "night"} -> the floor beyond, in the room's coordinates, lit as the room is (night:
+    the room's own lights-out sums over the bigger picture, so the light runs on across the edge). None: dark."""
+    room, pic = ROOMS.get(key), beyond_art().get(key)
+    if room is None or pic is None:
+        return None
+    return {"day": pic, "empty": pic, "night": room.night(pic)}

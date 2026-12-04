@@ -19,9 +19,13 @@ from PIL import Image
 from bongo.fonts import Fonts
 from bongo.pets import Pet
 
-API = 3   # what a module can count on from this Matrix. 2: ``Background``, ``Module.background``, ``home_connect``
-#           and ``Context.module_settings`` (docs/MODULES.md, "Background modules, controls and the home network").
-#           3: the "hardware" ability (bongo/abilities.py: readings, buttons, raw "gpio_in" and "i2c"), experimental,
+API = 4   # the highest module API this Matrix has: what a module can count on from it (a manifest's "api").
+#           2: ``Background``, ``Module.background``, ``home_connect`` and ``Context.module_settings`` (docs/MODULES.md,
+#           "Background modules, controls and the home network").
+#           3: pop-ups in a module's own look (``Panel.message(look=, data=)``, ``Style.popup_only``), ``Style.private``,
+#           a page on the dashboard ("abilities": "page", ``Background.page_*``) and the Matrix's web address
+#           ("address", ``Panel.address``); ``Panel.size`` and ``Panel.safe_area`` for every background task.
+#           4: the "hardware" ability (bongo/abilities.py: readings, buttons, raw "gpio_in" and "i2c"), experimental,
 #           and off on a Matrix until its owner switches Settings > Device > Hardware on
 
 
@@ -184,7 +188,9 @@ class Context:
     preview: bool = False  # True: a picture for the dashboard (possibly of a made-up moment), not the screen on the panel.
     #                        A module that keeps something going between frames must not let a preview move it on.
     module_settings: dict = field(default_factory=dict)  # an imported module's own settings (its card in Settings), if it has any
-    readings: dict | None = None  # the known kinds it may read (hardware, module API 3): ``reading``
+    readings: dict | None = None  # the known kinds it may read (hardware, module API 4): ``reading``
+    popup: dict | None = None  # a pop-up's own look (``Panel.message(..., look=, data=)``): the ``data`` its background
+    #                            task gave. None everywhere else: a screen, a preview, and the import's test screen
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(self.tz)
@@ -218,6 +224,11 @@ class Style:
     #                         on past its time for as long as it is (at most player.STAY_MOST in any STAY_WINDOW, never
     #                         in the sleep hours; Next still moves on). hand_over_at is None meanwhile: no end in sight
     once: bool = False      # set by the player: play through once, then hand over (splash, boot screen)
+    popup_only: bool = False   # True: only ever a pop-up in this module's own look (``Panel.message(..., look=)``): never
+    #                            offered in Add a module, and refused in the playlist (bongo/popups.py)
+    private: bool = False   # True while what it draws is for the panel only: the live picture, the dashboard's preview,
+    #                         the hub and the import review get a padlocked stand-in instead, and the status says only
+    #                         its module and look (bongo/popups.py). May be set on the class, or per frame in ``render``
     fps: int = 30
 
     def __init__(self, ctx: Context, settings: dict):
@@ -252,6 +263,14 @@ class Panel:
         self.status: dict | None = None   # "status": {"asleep", "paused", "brightness", "brightness_by_hand", "screen", "module", "style"}
         self.refused: list = []
         self._asked: list = []
+        # Given by the Matrix with every tick (module API 3), for any background task: ``size``, (width, height) of the
+        # module area (what its screens draw at: the panel inside its safe area); ``safe_area``, {"top", "right",
+        # "bottom", "left", "panel_width", "panel_height"}: the panel's whole size and the edges its frame hides; and,
+        # for a module that asked for it ("abilities": {"address": true}), ``address``: the Matrix's web address, like
+        # "kitchen.local" ("" otherwise). None and "" on a Matrix before that, and outside the Matrix.
+        self.size: tuple | None = None
+        self.safe_area: dict | None = None
+        self.address: str = ""
 
     def _ask(self, do: str, **more) -> None:
         if len(self._asked) < self.MOST:
@@ -281,9 +300,45 @@ class Panel:
         """"playback": on to the next screen."""
         self._ask("next")
 
-    def message(self, text: str, title: str = "", seconds: float = 10) -> None:
-        """"message": a few words on the panel (up to 120 characters, a title up to 40) for 3 to 30 seconds."""
-        self._ask("message", text=text, title=title, seconds=seconds)
+    def message(self, text: str, title: str = "", seconds: float = 10, look: str | None = None,
+                data: dict | None = None) -> None:
+        """"message": a few words on the panel (up to 120 characters, a title up to 40) for 3 to 30 seconds.
+        ``look``: one of this module's own styles to show it in (a pop-up: usually one with ``popup_only``), which
+        gets ``data`` (a small JSON object, up to 2 KB) as ``self.ctx.popup``. If that look fails, raises or takes too
+        long, the panel shows ``title`` and ``text`` instead, for as long as they take to read: so they must say it all
+        on their own. At most 10 in ten minutes, never in the sleep hours; a refusal says why in ``refused``."""
+        more = {} if look is None and data is None else {"look": look, "data": data}
+        self._ask("message", text=text, title=title, seconds=seconds, **more)
+
+
+class Page:
+    """``Background.page``: the module's page on the dashboard (bongo-module.json: "abilities": {"page": {"file":
+    "page.html", "title": "..."}}, module API 3). ``send`` notes a message for the pages open now; the Matrix passes it
+    on when the call it was made in (``tick``, ``page_opened``, ``page_message``...) returns."""
+    MOST_BYTES = 8192   # a message to a page, as JSON in UTF-8: anything bigger is dropped
+    MOST = 64           # messages noted in one call; any more are dropped
+    RATE = 10           # messages a second the Matrix passes on for a module (20 at once): past that they are dropped
+
+    def __init__(self):
+        self._out: list = []
+        self.dropped = 0   # how many were dropped here (too big, not JSON, too many in one call): never an error
+
+    def send(self, data, to: str | None = None) -> bool:
+        """Send ``data`` (anything JSON can carry: usually a dict) to every page of this module open now, or, with
+        ``to``, to the pages of that one phone or computer (``sender["device"]``). At most 8 KB as JSON, and at most
+        10 a second for the module (20 at once): over a limit it is dropped, never an error. Pages of other modules
+        never get it. False when it was dropped here."""
+        import json
+        try:
+            text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            text = None
+        if (text is None or len(text.encode("utf-8")) > self.MOST_BYTES or len(self._out) >= self.MOST
+                or (to is not None and not isinstance(to, str))):
+            self.dropped += 1
+            return False
+        self._out.append({"data": json.loads(text), **({"to": to} if to is not None else {})})
+        return True
 
 
 class Background:
@@ -297,6 +352,7 @@ class Background:
     def __init__(self, settings: dict, panel: Panel):
         self.settings = settings      # the module's own settings (its card in Settings), secrets included
         self.panel = panel
+        self.page = Page()            # its page on the dashboard, if it asked for one: ``page.send``
         self._status = None
         self._readings: dict = {}     # (given with each tick: ``reading``)
 
@@ -308,6 +364,19 @@ class Background:
 
     def settings_changed(self) -> None:
         """``self.settings`` has just changed (someone saved the module's card)."""
+
+    def page_opened(self, sender: dict) -> None:
+        """A paired phone or computer has opened the module's page (module API 3). ``sender``: {"device": an id for
+        that browser, the same each time and only for this module, "name": the name it was paired with}. One browser
+        may have it open more than once (two tabs): each is opened and closed on its own."""
+
+    def page_closed(self, sender: dict) -> None:
+        """One of the pages ``page_opened`` told of has gone (closed, its browser unpaired, the module switched off)."""
+
+    def page_message(self, sender: dict, data) -> None:
+        """A page sent ``data`` (JSON, at most 2 KB; at most 20 a second from one browser and 60 for the module: past
+        that, messages are dropped before they get here). Check it: the page is the module's own, but whoever has the
+        browser may send anything. Answer with ``self.page.send(..., to=sender["device"])``."""
 
     def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
         """As ``Context.reading``: the latest reading of ``kind`` from a sensor on this Matrix, or None."""
@@ -475,7 +544,8 @@ class Module:
 
     @property
     def default_style(self) -> str | None:
-        return next(iter(self.styles), None)   # (None: a module with no screens, only a background task)
+        # (None: a module with no screens, only a background task, or only pop-up looks: Style.popup_only)
+        return next((name for name, cls in self.styles.items() if not getattr(cls, "popup_only", False)), None)
 
     def settings_for(self, style: str | None = None, overrides: dict | None = None,
                      overlay: bool = False) -> dict:
@@ -539,7 +609,7 @@ class Module:
 
     def _style(self, style: str | None, overlay: bool = False) -> type[Style]:
         kinds = self.overlays if overlay else self.styles
-        name = style or next(iter(kinds), None)
+        name = style or (next(iter(kinds), None) if overlay else self.default_style)
         if not isinstance(name, str) or name not in kinds:   # (a hand-edited name can be a list, which can't be looked up)
             kind = "overlay" if overlay else "style"
             raise ValueError(f"{self.id}: no {kind} {name!r} (have {sorted(kinds)})")

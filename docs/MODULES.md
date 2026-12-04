@@ -618,7 +618,7 @@ Name the ones you use; you get only those, and the review lists each one.
 | `"sleep"` | `.sleep(minutes=None)`, `.wake()` | Sleep now and Wake now. `minutes` 1 to 10080; left out: until the sleep hours next start or end, or a week if there are none | one a second, and 6 (sleep and wake together) in ten minutes |
 | `"brightness"` | `.brightness(value)` | 1 to 100, as if set by hand. A brightness set by hand stays until you switch back to Auto; with Follow daylight on (Settings > Device) it also ends by itself at the next sunrise, sunset or sleep change. `None`: back to Auto | one a second, 60 in ten minutes |
 | `"playback"` | `.pause()`, `.resume()`, `.next()` | the Now page's Pause, Resume and Next | one a second, 60 in ten minutes |
-| `"message"` | `.message(text, title="", seconds=10)` | a few words on the panel, like Show on the Matrix: text up to 120 characters, title up to 40, 3 to 30 seconds | one every 5 seconds, 10 in ten minutes |
+| `"message"` | `.message(text, title="", seconds=10, look=None, data=None)` | a few words on the panel, like Show on the Matrix: text up to 120 characters, title up to 40, 3 to 30 seconds. With `look`, a pop-up in one of your own styles (below) | one every 5 seconds, 10 in ten minutes, none in the sleep hours |
 
 - `self.panel.status` is `{"asleep": bool, "paused": bool, "brightness": 1 to 100 or None, "brightness_by_hand":
   bool, "brightness_set_by": None or "dashboard" or a module's id, "screen": "Clock" or None, "module": "clock"
@@ -635,6 +635,200 @@ Name the ones you use; you get only those, and the review lists each one.
   value, not every step of a dimmer being dragged.
 - Each one done is a line in the Logs ("module garage_door: put the panel to sleep"; a brightness at most
   every half minute), and the Now page says which module a sleep or a brightness came from.
+
+### Pop-ups in your module's own look
+
+A message can be shown in one of your module's own styles instead of the Matrix's plain banner: a pop-up.
+
+```python
+# in your Background.tick
+self.panel.message("Mum: New message", title="Mum", seconds=8,      # the words: shown if the look fails
+                   look="note", data={"who": "Mum", "kind": "message"})   # your style, and what it draws
+```
+
+```python
+class Note(Style):
+    popup_only = True       # only ever a pop-up: never offered in Add a module, refused in the playlist
+    private = True          # on the panel only (below)
+    fps = 20
+
+    def setup(self):
+        given = self.ctx.popup or {"who": "Someone", "kind": "message"}   # None on the import's test screen
+        ...
+
+    def render(self, now):
+        left = None if self.hand_over_at is None else self.hand_over_at - now.timestamp()   # slide out in time
+        ...
+```
+
+- `look` is the name of one of your module's own styles (in `MODULE.styles`); `data` is a small JSON object, up
+  to 2 KB, handed to that style as `self.ctx.popup`. `ctx.popup` is `None` everywhere else: on a screen in the
+  playlist, in the dashboard's preview, and on the import's test screen, which draws every style once at
+  64 x 32 and 56 x 26, so a pop-up look must draw something sensible without it.
+- It is the `"message"` control (nothing more to ask for), with its limits, for each module on its own: one every
+  5 seconds, 10 in ten minutes (plain messages and pop-ups together), 3 to 30 seconds each, and never in the sleep
+  hours (unless the panel was woken in them); a pop-up is refused too while the panel has been put to sleep (Sleep
+  now). The counts are kept in memory: they start again when the Matrix restarts. A refusal says why in `self.panel.refused` at your next tick
+  (`{"do": "message", "why": "the panel is in its sleep hours: no messages until they end"}`); nothing is kept for
+  later, so a module that wants it shown later asks again.
+- The pop-up cuts in like Show on the Matrix: the screen on the panel gives way, and comes back after. It is drawn
+  at 20 frames a second (a look with a lower `fps` is drawn at its own rate). `self.hand_over_at` says when it
+  will end, so a look can slide away in time; setting `self.finished = True` ends it early. A pop-up keeps the
+  panel 30 seconds at most in all (a look still `busy` at its time gets what is left of the 30, and so do its
+  words), and it is cut short when the sleep hours start.
+- If the look can't be started, raises, gives a frame of the wrong size, or takes over 2 seconds over one frame
+  (an imported module's process that stops answering counts too), the rest of the pop-up is the plain message
+  instead: `title` and `text` in the Matrix's banner, for as long as they take to read (5 to 20 seconds, whatever
+  `seconds` was). So the words must say it all on their own, and short: they are read on a 64-dot panel. The log
+  says the look failed, with only the kind of error. While its words are up the pop-up counts as private (below),
+  whatever its look: they are never in a picture on the web.
+- `popup_only = True`: the style is never offered in Add a module, a playlist entry naming it is refused, and a
+  module whose styles are all pop-up looks has no screen to add. Leave it off for a look that is also a screen.
+- An imported module's pop-up looks are read from its description at install: import the module again (or update
+  it) after adding one.
+
+### Looks for the panel only (`Style.private`)
+
+```python
+class Recent(Style):
+    def render(self, now):
+        self.private = bool(self.notes)     # who sent what: on the panel only
+        ...
+```
+
+- `private = True` (on the class, or set on the instance in `setup` or any `render`, read again with every frame)
+  means what the style draws is for the people who can see the panel. While it is on: the dashboard's live
+  picture and the hub's (matrix.local) get a dark stand-in with a small padlock instead, and the status the
+  dashboard reads names only its module and look (none of its settings). The dashboard's preview of it is the
+  padlock too, and so is the import review's picture of a private default screen.
+- A pop-up whose look has said it is private stays private to its end, its fallback words included.
+- When a private look fails, its error's words are not logged (they could hold what it was drawing): only the kind
+  of error (`ValueError`), in the module's own process and on the Matrix.
+- It is about pictures and the status only: your module's own status line (`report`) and what it prints are yours
+  to keep free of anything private.
+
+### A page on the dashboard (`page`), and the Matrix's address (`address`)
+
+Module API 3. A module can bring one page of its own to the dashboard: a drawing wall, a remote, a form. Paired
+phones and computers open it from **Open <title>** on the module's row in Settings > Modules, or at
+`http://<your Matrix>/m/<module id>`; nobody else can. The page talks to your background task, and only to it.
+
+**Read this first: a page runs in the owner's browser, and can reach the internet from there.** The Matrix keeps
+it away from the dashboard (below), but no browser can wholly stop a page from sending something out: it can
+navigate its own frame to any address (the dashboard then closes it, but the request has gone; an address that
+answers "204 No Content" leaves the page where it was, still open), and it can use WebRTC (the Matrix's
+`webrtc 'block'` rule is ignored by Chrome and the browsers built on it). So anything your module knows
+could leave that way, and the Matrix treats a module with a page as one that may tell the internet what it knows:
+
+- The review says so in plain words, and the owner ticks a second box for it ("Let its page run in my browser"),
+  as for direct access to hardware. An update that brings a page the installed version didn't have asks again.
+  The tick is recorded with the module, and its page is refused without it (a module installed with a page by a
+  build from before the tick: import it again, or update it, and tick).
+- A module with a page may declare **no secrets** (`Module.secrets`, `Style.secrets`), and may not ask for
+  `"home_address"` or `"hardware"`. Its import (or an update adding a page to such a module) is refused with that
+  reason. The page is refused at runtime too, checked against what the module list on the SD card records.
+- What this can't do: it binds only what a module declares. The Matrix can't see what its code does, so a key the
+  owner types into a plain text setting (one not named in `secrets`), or anything the module fetches, is not
+  covered. Don't ask for a key, password or token in a module with a page; an owner shouldn't type one into it.
+- The module is told each browser's paired name, and other paired browsers with the page open may see yours
+  (the Drawing wall shows "Also here: Mum").
+
+```json
+{
+  "api": 3,
+  "abilities": {
+    "background": true,
+    "page": {"file": "page.html", "title": "Drawing wall"},
+    "address": true
+  }
+}
+```
+
+- `file`: one `.html` file beside your `bongo-module.json` (lower-case letters, digits, `-` and `_`), at most
+  256 KB of UTF-8, with its CSS and JS inside it. The page's own loads are refused, from the Matrix and from the
+  internet, even an image (use `data:` URLs, or draw on a canvas); that keeps it working and out of the dashboard,
+  but it is not a promise that nothing can leave (above). `title`: up to 30 characters, plain words,
+  shown above the page and in the review ("Show a page on your dashboard (Drawing wall)"). A page needs
+  `"background": true`.
+- `"address": true` gives your background task the Matrix's web address, the name people reach its dashboard by
+  (`self.panel.address`: `"kitchen.local"`), say to show where to draw. Without it, `self.panel.address` is `""`.
+  It also needs `"background": true`.
+- Every background task (module API 3, nothing to ask for) is told the size of the module area, which is what your
+  screens draw at, inside the safe area: `self.panel.size`, as `(64, 32)`, and
+  `self.panel.safe_area`, `{"top", "right", "bottom", "left", "panel_width", "panel_height"}`. Both are set before
+  `start` and again with every tick. They are `None` on a Matrix before API 3, so fall back to what your
+  screens' `self.ctx.width` and `height` say.
+
+**The page's box.** The dashboard shows your page in a frame kept apart from everything else, and the Matrix
+serves it with a content security policy that makes that hold even if the file is opened on its own:
+
+- It runs in an origin of its own that matches nothing. It can't read the dashboard, its cookies or its storage
+  (`document.cookie`, `localStorage`, `sessionStorage` and IndexedDB all throw), nor reach the parent page.
+- It can't fetch, open a connection (XHR, WebSocket, EventSource) or load anything, from the Matrix or from
+  anywhere else. It can't submit a form (use a button and send), open a window, show `alert`, or move the
+  dashboard elsewhere.
+- What it can do: navigate its own frame to another address, by `location`, a link it clicks or a meta refresh.
+  The dashboard then closes it (nothing meant for it goes on to another document), but that one request has been
+  made, and one answered "204 No Content" isn't noticed at all. It can open a WebRTC connection: the frame's
+  `webrtc 'block'` rule is there for browsers that keep to it, and Chrome doesn't. And a browser may look up a
+  name a `<link rel="dns-prefetch">` gives; nothing can see or stop that.
+- It can't ask for the camera, the microphone, the location or the clipboard.
+- So everything it does goes through `parent.postMessage`, which the dashboard passes to **your** module only. It
+  takes messages from your frame's window only, and the module is named by the page's address, never by the page.
+
+**Between the page and your module.**
+
+```js
+// in page.html
+parent.postMessage({ type: 'send', data: { t: 'dot', x: 3, y: 4 } }, '*');   // to your module
+addEventListener('message', (e) => {
+  const m = e.data || {};
+  if (m.type === 'hello') me = m.me;             // {device, name}: this browser, as your module sees it
+  else if (m.type === 'message') heard(m.data);  // from your module
+  else if (m.type === 'slow') say('Slow down a little: some of that was dropped.');
+  else if (m.type === 'off') say('Switched off in Settings > Modules.');
+});
+```
+
+```python
+class Task(Background):
+    def page_opened(self, sender):                 # {"device": "3f9c...", "name": "Sam's phone"}
+        self.page.send({"t": "all", ...}, to=sender["device"])   # to that browser only
+
+    def page_message(self, sender, data):          # whatever a page sent: check it, it can be anything
+        ...
+        self.page.send({"t": "dot", "by": sender["device"], ...})   # to every page open now
+
+    def page_closed(self, sender):
+        ...
+```
+
+- `sender["device"]` is an id for that browser made for your module only: the same each time it opens the page,
+  different for every module, and no use outside it. `sender["name"]` is the name the browser was paired with. A
+  browser has one page of your module open at a time: opening it again (a reload, another tab) closes the older
+  one (`page_closed`, then `page_opened`), and that one is told it was opened elsewhere. A tab that goes says so
+  as it goes, so `page_closed` comes at once.
+- Page to module: JSON, at most 2 KB a message, 20 a second from one browser and 60 a second for your module from
+  all browsers together, shared fairly (with three browsers open, 20 each: one sending as fast as it can doesn't
+  crowd out the others). Module to page: JSON, at most 8 KB a message, 10 a second (20 at once) for your module,
+  however many pages each goes to. Keep to 8 a second. Over a limit, a message is dropped, never an error: the
+  page is told `{type: 'slow'}` (at most once a second) when its own were too fast, and `self.page.send` returns
+  False for one it dropped itself (too big, not JSON).
+- What you send goes to your own pages only. `to=` picks one browser among them.
+- The hooks are called from your background task's thread (as `tick` is), straight away rather than at the next
+  tick, and may use the panel controls you asked for, as `tick` can: a drawing wall cuts in with a pop-up while
+  someone draws. They come back quickly, as `tick` does; anything that waits belongs in `tick`. Events are
+  handed over a few at a time, as many as your hooks get through in about a second (half a frame while one of
+  your screens is on the panel: its frames come first). The rest wait their turn, up to 32 messages from each
+  browser; a browser with more waiting has any more dropped (it is told `{type: 'slow'}`), so one busy browser
+  can't crowd out another. A page opening or closing is never dropped: `page_opened` and `page_closed` always
+  come, in order with the messages.
+- A page can be open while your module's process restarts (an update, a crash): the new process is told of every
+  page open then (`page_opened` for each), so keep what a page needs to be sent again, and send it from there.
+- Switched off or removed, your module's open pages are told `{type: 'off'}`; a browser that is unpaired has its
+  pages closed, and the Matrix checks it is still paired before each thing it sends there.
+- On a phone held sideways, the dashboard's menus step aside, so the page has the whole width of the screen. Lay
+  it out for both: `@media (min-aspect-ratio: 5/4)` is the page's own frame, not the phone.
 
 ### `home_address`: one device on the home network
 
@@ -741,7 +935,7 @@ nothing of `Background`. An author chooses:
 
   ```python
   import bongo.module
-  NEEDS = 2   # 3 if it asks for "hardware"
+  NEEDS = 2   # 3 for a page, pop-ups in its own look or private looks; 4 if it asks for "hardware"
   if getattr(bongo.module, "API", 1) < NEEDS:
       raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
   ```
@@ -754,10 +948,26 @@ From module API 2 on, the Matrix checks for itself: a manifest whose `"api"` is 
 fails the import with "it needs a newer Matrix than this one ...", and so does an ability or control name it
 doesn't know. State `"api": 2` when you use anything in this section.
 
-Module API 3 adds the `"hardware"` ability (experimental, untested on real hardware, and off on a Matrix until
-its owner switches Settings > Device > Hardware on). A module that asks for it states `"api": 3`, so a Matrix
-whose API is 2 refuses it at the import with that reason. A module made for API 2 needs no change: it imports
-and updates on an API 3 Matrix as before. See "Hardware (experimental)" below.
+Module API 3 adds pop-ups in your module's own look and private looks (above), a page on the dashboard
+(`"page"`) and the Matrix's web address (`"address"`, below), and tells every background task the module area's
+size and the safe area (`self.panel.size`, `self.panel.safe_area`). A module that uses any of these states
+`"api": 3`; `"page"` and `"address"` are refused without it.
+
+Module API 4 adds the `"hardware"` ability (experimental, untested on real hardware, and off on a Matrix until
+its owner switches Settings > Device > Hardware on). A module that asks for it states `"api": 4`, so a Matrix
+whose API is lower refuses it at the import with that reason. **Hardware was briefly API 3 on pre-release builds;
+a hardware module must now say `"api": 4`** (one that says 3 is refused at the import: `"hardware" needs "api": 4`).
+
+`bongo.module.API` is the highest module API a Matrix has (4 on this one), and the import's "it needs a newer
+Matrix" message names both numbers. A module made for API 2, or for API 3 with pop-ups, a page or private looks,
+needs no change: it imports and updates on a newer Matrix as before. A hardware module written for a pre-release
+build (API 3) does need one: `"api": 4`.
+
+One thing to know about API 3: a pre-release Matrix from before pop-ups and pages also called itself API 3 (for
+hardware). A module that needs pop-ups in its own look, private looks or a page and states `"api": 3` isn't
+refused there by its number, so it can import and only fail when it runs (a `"page"` is still refused at the
+import, as an ability that Matrix doesn't know). So update the Matrix first (Settings > Software), then import the
+module. See "Hardware (experimental)" below.
 
 ### A whole one, small
 
@@ -845,7 +1055,7 @@ plays the device it talks to).
 
 ## Hardware (experimental)
 
-Module API 3 lets an imported module use sensors, buttons and other devices wired to the Matrix's Pi. It is
+Module API 4 lets an imported module use sensors, buttons and other devices wired to the Matrix's Pi. It is
 **experimental and untested on real hardware**, and off on every Matrix until its owner switches on Settings >
 Device > Hardware. Bongo itself does nothing with the parts: a sensor or a button does nothing until a module uses
 it. [HARDWARE.md](HARDWARE.md) is the whole guide (wiring, every limit and error, previews, flicker); this section
@@ -853,7 +1063,7 @@ shows what a module asks for, and two worked examples. Neither example ships wit
 
 ```json
 {
-  "api": 3,
+  "api": 4,
   "abilities": {
     "background": true,
     "hardware": {
@@ -896,7 +1106,7 @@ shows what a module asks for, and two worked examples. Neither example ships wit
   "author": "sam-k",
   "description": "This room's temperature and humidity, from a sensor on the Matrix. A button swaps them.",
   "network": [],
-  "api": 3,
+  "api": 4,
   "abilities": {
     "hardware": {
       "readings": ["temperature", "humidity"],
@@ -911,7 +1121,7 @@ shows what a module asks for, and two worked examples. Neither example ships wit
 ```python
 """Room Temperature: this room's temperature and humidity, from a sensor on the Matrix. A button swaps them."""
 import bongo.module
-if getattr(bongo.module, "API", 1) < 3:
+if getattr(bongo.module, "API", 1) < 4:
     raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
 from bongo.module import Module, Style
 
@@ -974,7 +1184,7 @@ MODULE = Module(id="room_temperature", name="Room Temperature", styles={"big": B
   "author": "sam-k",
   "description": "CO2 from an SCD40 sensor wired to the Matrix's I2C bus.",
   "network": [],
-  "api": 3,
+  "api": 4,
   "abilities": {
     "background": true,
     "hardware": {"i2c": [{"name": "co2", "label": "CO2 sensor (SCD40)", "addresses": ["0x62"]}]}
@@ -989,7 +1199,7 @@ MODULE = Module(id="room_temperature", name="Room Temperature", styles={"big": B
 import time
 
 import bongo.module
-if getattr(bongo.module, "API", 1) < 3:
+if getattr(bongo.module, "API", 1) < 4:
     raise ImportError("This module needs a newer Matrix: update it in Settings > Software, then import it again.")
 from bongo.module import Background, HardwareError, Module, Style
 

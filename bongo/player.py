@@ -88,7 +88,10 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
     be bright enough to read it at night. ``cover`` False: none of those screens over this one (the boot
     screen: it comes before anything else; they follow it). ``stay``: how long past its time a style that
     says it is live (``Style.stay``) may keep the panel (0: its time is its time); how long it did is left
-    in ``style.stayed``, and ``style.kept`` says whether it was still being kept when it ended."""
+    in ``style.stayed``, and ``style.kept`` says whether it was still being kept when it ended.
+    A style that says it is private (``Style.private``, read every frame) is on the panel only: what ``live`` is
+    given for the web in its place is a padlocked stand-in (bongo/popups.py)."""
+    from bongo.popups import is_private, stand_in
     stop = stop or threading.Event()
     frame_time = 1 / style.fps
     end = clock() + seconds
@@ -164,11 +167,15 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
         out = place(frame) if place else frame
         panel.show(out)
         if live:
-            live.publish(out, public=out if under is frame else (place(under) if place else under))
+            public = out if under is frame else (place(under) if place else under)
+            live.private = secret = is_private(style)
+            if secret:              # (the panel only: the web is never given what a private look draws)
+                public = place(stand_in(under.size)) if place else stand_in(under.size)
+            live.publish(out, public=public)
         shown += 1
         stop.wait(max(0.0, wait - (clock() - started)))
     if live:
-        live.staying = False
+        live.staying = live.private = False
     return shown
 
 
@@ -230,6 +237,13 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
             most = max(0.0, most - cap)               # (that moment comes out of it too)
         seconds = cap if limit is None else max(0.0, min(cap, limit))
         if live:
+            from bongo.popups import is_private
+            live.private = is_private(style)   # (as it starts: the status never shows a private screen's settings)
+            try:                               # ...nor the next one's, if its look says so on the class
+                after_cls = modules[upcoming.module]._style(upcoming.style) if upcoming is not None else None
+            except Exception:   # (a screen that can't be built: nothing of it is drawn either)
+                after_cls = None
+            live.next_private = is_private(after_cls) if after_cls is not None else False
             live.playing(shown, upcoming, index)
         try:
             frames = play_entry(style, seconds, panel, stop, place=place, live=live, overlays=extras, hold=hold,
@@ -412,7 +426,10 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
         now = ctx_factory().now()
         pushed = live.take_push() if live else None
         if pushed:
-            run(pushed, hold=False, bright=True)   # a message shows for its own time even while paused
+            # a message shows for its own time even while paused; a module's pop-up (bongo/popups.py) never runs on
+            # into the sleep hours, nor at day brightness past their start
+            popup = getattr(pushed, "fallback", None) is not None
+            run(pushed, hold=False, bright=True, limit=schedule.seconds_until_change(now) if popup and schedule else None)
             continue
         forced = bool(live and live.asleep(now))
         hours = bool(schedule and schedule.asleep(now))    # the sleep hours (Settings > Sleep)
