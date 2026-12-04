@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from bongo.module import Context, Module, Style
+from bongo.playlists import MAIN, in_playlist, say_once
 
 log = logging.getLogger(__name__)
 
@@ -24,13 +25,16 @@ class Entry:
     once: bool = False   # play through once and hand over (splash, boot); ``seconds`` is then only a cap
     looping: bool = False   # loop even a GIF made to play once (Sleep: shown again and again in whole passes)
     times: list = field(default_factory=list)   # [{"from": "08:00", "to": "10:00"}, ...]; none: all day
+    days: list = field(default_factory=list)    # ["sat", "sun"]; none: every day (Days for each screen: bongo/playlists.py)
+    playlists: list = field(default_factory=list)   # the playlists it's ticked into; none: Main only (bongo/playlists.py)
 
     def plays_at(self, now) -> bool:
-        """Whether this screen plays at ``now`` (by the clock on the wall): all day, or inside one of its times."""
+        """Whether this screen plays at ``now`` (by the clock on the wall): all day, or inside one of its times, and on one
+        of its days if it has any (a time past midnight counts from the day it starts)."""
+        from bongo.playlists import covers, day_ok
         if not self.times:
-            return True
-        from bongo.schedule import within   # (schedule imports this module)
-        return any(within(now, t["from"], t["to"]) for t in self.times)
+            return day_ok(self.days, now.weekday())
+        return any(covers(self.days, t["from"], t["to"], now) for t in self.times)
 
     def build(self, modules: dict[str, Module], ctx: Context) -> Style:
         if self.module not in modules:
@@ -386,10 +390,26 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
     skipped = [0]   # screens in a row that skipped themselves without a frame (or failed)
     splashes = bool(schedule and schedule.splash_sources)   # Splash switched off: its items have nothing to play
 
-    def due(now, start):
-        """Places in ``day`` that play at ``now``, in playing order from ``start``."""
-        return [k % len(day) for k in range(start, start + len(day))
-                if day[k % len(day)].plays_at(now) and (splashes or day[k % len(day)].module != "splash")]
+    plan = getattr(schedule, "plan", None)   # playlists by time of day (bongo/playlists.py); None: every screen, as before
+    chosen = [None]   # what ``due`` last chose for the panel now: {"playlist", "wanted", "fell_back", "by_hand"}
+
+    def due(now, start, report=False):
+        """Places in ``day`` that play at ``now``, in playing order from ``start``: those of the playlist that's on (Main
+        if that one has nothing that plays now). ``report``: keep what was chosen, for the dashboard."""
+        places = [k % len(day) for k in range(start, start + len(day))
+                  if day[k % len(day)].plays_at(now) and (splashes or day[k % len(day)].module != "splash")]
+        if plan is None:
+            return places
+        try:
+            pick = plan.pick(now, lambda pid: any(plan.holds(day[k], pid) for k in places))
+            mine = [k for k in places if plan.holds(day[k], pick["playlist"])]
+        except Exception:   # a schedule that can't be read never stops the panel: Main plays, and the log says so once
+            say_once(("pick",), "schedules: couldn't tell which playlist plays now; playing Main", exc_info=True)
+            pick = {"playlist": MAIN, "wanted": MAIN, "fell_back": False, "by_hand": False}
+            mine = [k for k in places if in_playlist(day[k], MAIN)]
+        if report:
+            chosen[0] = pick
+        return mine
 
     def troubled(entry) -> bool:
         """Whether ``entry``'s screens skip themselves just now (Module.trouble: Weather with no API key)."""
@@ -448,6 +468,8 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
         if live:
             live.sleeping, live.sleep_hours = asleep, hours
             if asleep:
+                live.playlist = None   # (the sleep hours come before every playlist)
+            if asleep:
                 live.idle = False   # asleep, not "nothing set to play"
         brightness(now, asleep)
         if forced and not (schedule and schedule.sleep_playlist):
@@ -463,7 +485,9 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
             entry, upcoming, turns = current[index % len(current)], current[(index + 1) % len(current)], len(current)
             again = None
         else:
-            now_due = due(now, cursor)   # by its times (Timing > When it plays), each time its turn comes
+            now_due = due(now, cursor, report=True)   # by its times (Timing > When it plays) and the playlist that's on,
+            if live:                                  # each time its turn comes
+                live.playlist = chosen[0]
             if woke and resume is not None:   # paused through the night: the morning holds the same screen
                 again = resume
             if again is not None and live and live.paused:   # the paused screen a message cut in on: back to it,

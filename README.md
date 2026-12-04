@@ -192,6 +192,27 @@ It then plays only inside them (up to 4; `"from"` after `"to"` runs past midnigh
 the panel finishes its seconds, the sleep hours still win, and if nothing is set to play the panel is blank until something
 is. The dashboard warns about such a gap before you apply it.
 
+**Settings → Schedules** has two more switches, both off to start with (off, the Matrix plays as above):
+
+- **Playlists by time of day**: besides Main, up to 8 playlists, each with its own hours and days (Morning, weekdays
+  06:00-09:00; Evening, 17:00-23:00). There is still one set of screens, in one order: each screen is ticked into the
+  playlists it plays in (on the Playlist page, a tab per playlist). The sleep hours come first; then the playlist whose
+  days and hours are now (when two overlap, the more specific one, the one with fewer hours in its week, plays; a tie
+  goes to the one further left); else Main. If the one that's on has nothing to play just then, Main plays instead.
+  **Play Evening now** (the Now page) plays a playlist early, until the next scheduled change, even across a restart.
+  Switched off, one playlist plays all day (Main, or the one you pick); the others are kept, and screens ticked only
+  into them pause meanwhile. A playlist whose From and Until are the same plays all day on its days. A tick into a
+  playlist that has been deleted doesn't count: a screen left with none plays in Main. Backups carry the playlists,
+  the switches and each screen's days and ticks (never Play now); a backup made before them still restores.
+- **Days for each screen**: a screen's When it plays gets **On these days** beside its times (a time past midnight
+  counts from the day it starts). Off, the days are kept but ignored, and times of day work as before.
+
+```json
+"schedules": {"playlists": true, "days": true},
+"playlists": [{"id": "evening", "name": "Evening", "from": "17:00", "to": "23:00"}],
+"playlist": [{"module": "announcements", "days": ["sun"], "times": [{"from": "18:00", "to": "22:00"}], "playlists": ["main", "evening"]}]
+```
+
 See [docs/MODULES.md](docs/MODULES.md) to write a module and [docs/NETWORK.md](docs/NETWORK.md) for how Matrices find each
 other and share their version.
 

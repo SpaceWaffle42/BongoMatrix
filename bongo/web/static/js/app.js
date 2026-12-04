@@ -138,8 +138,14 @@ window.addEventListener('message', (e) => { if (e.origin === location.origin && 
 export function normalise(entry) {
   return { module: entry.module, style: entry.style || null, seconds: Number(entry.seconds ?? 30),
     settings: clone(entry.settings || {}), enabled: entry.enabled !== false,
-    times: clone(Array.isArray(entry.times) ? entry.times : []) };   // times of day it plays; none: all day
+    times: clone(Array.isArray(entry.times) ? entry.times : []),   // times of day it plays; none: all day
+    days: clone(Array.isArray(entry.days) ? entry.days : []),      // days it plays (Days for each screen); none: every day
+    playlists: clone(Array.isArray(entry.playlists) && entry.playlists.length ? entry.playlists : ['main']) };   // ticked into (schedules.js)
 }
+/** A screen as the Matrix saves it: what's left out is the default (all day, every day, in Main only). */
+export const saved = (e) => ({ module: e.module, style: e.style || undefined, seconds: e.seconds, settings: e.settings, enabled: e.enabled,
+  times: e.times?.length ? e.times : undefined, days: e.days?.length ? e.days : undefined,
+  playlists: e.playlists?.length && !(e.playlists.length === 1 && e.playlists[0] === 'main') ? e.playlists : undefined });
 /** The Matrix's own clock ("13:25"): its time zone, not this phone's. */
 export const matrixClock = () => S.state?.clock || `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
 export async function loadAll() {
@@ -221,8 +227,7 @@ async function sendConfig(part) {
 }
 
 export async function applyDraft() {
-  const playlist = S.draft.map((e) => ({ module: e.module, style: e.style || undefined, seconds: e.seconds,
-    settings: e.settings, enabled: e.enabled, times: e.times?.length ? e.times : undefined }));
+  const playlist = S.draft.map(saved);
   try {
     const res = await putConfig({ playlist });
     S.config.playlist = clone(playlist);

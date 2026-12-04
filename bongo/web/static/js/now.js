@@ -6,6 +6,8 @@ import { helpButton, troubleNote, creditLine } from './help.js';
 import { S, bus, onLeave, go, href, moduleById, moduleOff, styleOf, entryName, draftChanged, dirtyCount, applyDraft, discardDraft, normalise, matrixClock, problemOf, problemLine } from './app.js';
 import { playsAt, nextStart, short, spoken, gapWarning, sleepTime, mins, hhmm } from './times.js';
 import { nearlyFull } from './storage.js';
+import { playlistPanel, tickFor, outOfSelected, playsNow, daysTag, nowCard, playlistsOn, selected, inPlaylist, matrixNow } from './schedules.js';
+import { dayOk, DAY_SHORT } from './schedulerules.js';
 
 const COLOURS = { clock: '#FF7A3D', weather: '#5B9BE8', announcements: '#FFB547', calendar: '#E879B7',
   rss: '#8B95A5', text: '#A78BFA', astronomy: '#4ADE80', media: '#2DD4BF' };
@@ -127,7 +129,7 @@ export function render(view) {
   const playlist = renderPlaylist();
   const full = nearlyFull(S.state?.storage);   // (Settings > Device says it too; owners rarely open Settings)
   if (full) view.append(h('div', { class: 'note trouble', role: 'status' }, icon('warn'), h('span', null, full)));
-  view.append(h('div', { class: 'now-grid now-top' }, hero, h('div', { class: 'side-col' }, quick, pushForm, upCard)), playlist.el);
+  view.append(h('div', { class: 'now-grid now-top' }, hero, h('div', { class: 'side-col' }, nowCard(), quick, pushForm, upCard)), playlist.el);
 
   // -- live updates ------------------------------------------------------------------------
   function paint() {
@@ -179,7 +181,8 @@ export function render(view) {
     }
     sleepBtn.replaceChildren(h('span', { class: 'strong' }, asleep ? 'Wake now' : 'Sleep now'),
       h('span', { class: 'muted small' }, asleep ? (wakesAt ? `Asleep until ${wakesAt}` : 'Asleep') : `Until ${sleepTo || matrixIn(sleepMinutes())}`));
-    const list = S.config?.playlist?.map(normalise).filter((x) => x.enabled && !moduleOff(x.module) && playsAt(x.times, now)) || [];
+    const list = S.config?.playlist?.map(normalise).filter((x) => x.enabled && !moduleOff(x.module) && playsNow(x)   // (its days too)
+      && (!playlistsOn() || inPlaylist(x, L.playlist?.playlist || 'main'))) || [];   // (only the playlist that's on)
     const at = list.findIndex((x) => matches(x, e));
     const rest = at < 0 ? list : [...list.slice(at + 1), ...list.slice(0, at)];
     upNext.replaceChildren(...rest.slice(0, 4).map((x) => h('li', null, h('span', { class: 'swatch', style: `background:${colourOf(x.module)}` }),
@@ -252,6 +255,7 @@ function renderPlaylist() {
   const actions = h('div', { class: 'row gap-s wrap end' });
   let playingNow = '';   // which screens play at this time of day: the loop bar is redrawn when that changes
   const addDialog = buildAddDialog();
+  const panel = playlistPanel(() => paint());   // Playlists by time of day: a tab per playlist, its days and hours (schedules.js)
   let loops = [];
   onLeave(() => loops.forEach((l) => l.stop()));
 
@@ -261,15 +265,15 @@ function renderPlaylist() {
         h('p', { class: 'muted small flush' }, 'Drag the handle (or use the arrows) to reorder. Changes stay a draft until you apply them.')),
       h('div', { class: 'row gap-s wrap' }, summary,
         h('button', { type: 'button', class: 'btn', onclick: () => addDialog.open() }, icon('plus'), 'Add module'))),
-    problems, scroller,
+    panel.el, problems, scroller,
     h('div', null, shareBar, h('div', { class: 'row between mono tiny muted mt-xs' }, h('span', null, '0:00'), loopLabel), legend),
     gapNote, actions, addDialog.el);
 
   /** In rotation, and whether each plays at this time of day (by the Matrix's own clock). A screen that skips
    *  itself meanwhile (Module.trouble: Weather with no API key) doesn't play either. */
-  const rotation = () => (S.draft || []).filter((e) => e.enabled && !moduleOff(e.module)).map((e) => {
+  const rotation = () => (S.draft || []).filter((e) => e.enabled && !moduleOff(e.module) && (!playlistsOn() || inPlaylist(e, selected()))).map((e) => {
     const skipped = !!S.state?.trouble?.[e.module];
-    return { e, skipped, now: !skipped && playsAt(e.times, matrixClock()) };
+    return { e, skipped, now: !skipped && playsNow(e) };   // (by its days too, with Days for each screen on)
   });
 
   /** The loop as it is now: its length, the share bar and its legend. A screen with times that isn't
@@ -300,12 +304,15 @@ function renderPlaylist() {
     strip.querySelectorAll('.pl-card').forEach((c) => {
       const e = S.draft?.[Number(c.dataset.i)], tag = c.querySelector('.when-tag');
       if (!e || !tag) return;
-      const set = e.times.length > 0, plays = playsAt(e.times, now), counts = e.enabled && !moduleOff(e.module);
+      const dd = daysTag(e), set = e.times.length > 0 || !!dd, plays = playsNow(e), counts = e.enabled && !moduleOff(e.module);
       const later = set && !plays && counts;
+      const { day } = matrixNow(), today = !dd || dayOk(e.days, day) || e.times.some((t) => mins(t.from) > mins(t.to) && mins(now) < mins(t.to) && dayOk(e.days, day - 1));
+      c.classList.toggle('not-in', outOfSelected(e));
       c.classList.toggle('later', later);
       tag.classList.toggle('set', set && !later);
       tag.classList.toggle('not-now', later);
-      const words = later ? ['Not now', `next ${nextStart(e.times, now)}`] : [short(e.times)];
+      const label = dd ? `${dd} · ${e.times.length ? short(e.times) : 'all day'}` : short(e.times);
+      const words = later ? (today && e.times.length ? ['Not now', `next ${nextStart(e.times, now)}`] : [`Not on ${DAY_SHORT[day]}`, dd]) : [label];
       const text = tag.querySelector('.when-text');
       if (text.dataset.says !== words.join('|')) {
         text.dataset.says = words.join('|');
@@ -374,6 +381,7 @@ function renderPlaylist() {
       !mod ? h('p', { class: 'tiny danger flush' }, 'Module not installed') : null,
       mod ? h('a', { class: 'when-tag', href: href(`/edit/${i}`), 'data-route': `/edit/${i}`, onclick: (ev) => { if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) S.toTimes = S.backToTag = true; } },
         icon('clock'), h('span', { class: 'when-text' })) : null,
+      tickFor(e),   // (Playlists by time of day: in the playlist picked in the tabs)
       toggle(e.enabled, e.enabled ? (modOff ? 'In rotation · module off' : 'In rotation') : 'Off', (v) => { e.enabled = v; draftChanged(); }),
       h('div', { class: 'pl-actions' },
         h('button', { type: 'button', class: 'mini-btn mv-up', 'aria-label': 'Move earlier', disabled: i === 0, onclick: () => move(i - 1) }, icon('left')),

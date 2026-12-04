@@ -1928,6 +1928,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     from bongo.web import pet_playdates
     pet_playdates.register(app, service=playdates, pairing=pairing, cookie=COOKIE)
 
+    # -- playlists by time of day: what's on now, and "Play Evening now" (bongo/web/schedules.py) --
+    from bongo.web import schedules
+    schedules.register(app, live=live, load=load, config_path=config_path, save_lock=save_lock)
+
     @app.get("/api/places")
     def place_search():
         """Real places matching what's typed, for location settings (name -> coordinates)."""

@@ -15,6 +15,7 @@ import * as deeplink from './deeplink.js';
 import { brightnessBox } from './daylight.js';
 import { backupCard } from './backup.js';
 import { storageBox } from './storage.js';
+import { schedulesCard } from './schedules.js';
 import { hardwareBox } from './hardware.js';
 
 /** The cards, by a name that never changes (their order is saved on the Matrix: config ``settings_layout``). */
@@ -22,10 +23,10 @@ const CARDS = [['safe_area', () => safeAreaCard()], ['device', () => deviceCard(
   ['location', () => locationCard()], ['wifi', () => wifiCard()], ['calendars', () => calendarsCard()],
   ['spotify', () => spotifyCard()], ['weather', () => weatherCard()], ['update', () => updateCard()], ['devices', () => devicesCard()], ['sleep', () => sleepCard()],
   ['splash', () => splashCard()], ['media', () => mediaCard()], ['coming_up', () => comingUpCard(Object.keys(COLOUR_NAMES))],
-  ['backup', () => backupCard()]];
+  ['backup', () => backupCard()], ['schedules', () => schedulesCard()]];
 /** As it was before cards could be moved: the safe area across the top, two columns, Coming up across the bottom. */
 const DEFAULT_LAYOUT = { top: ['safe_area'], left: ['device', 'modules', 'location', 'wifi', 'calendars', 'spotify', 'weather', 'update'],
-  right: ['devices', 'sleep', 'splash', 'media', 'backup'], full: ['coming_up'] };
+  right: ['devices', 'schedules', 'sleep', 'splash', 'media', 'backup'], full: ['coming_up'] };   // (Schedules: beside Sleep)
 const ZONES = ['top', 'left', 'right', 'full'];
 const ZONE_NAMES = { top: 'Across the top', left: 'Left column', right: 'Right column', full: 'Across the bottom' };
 

@@ -7,7 +7,8 @@ import { helpButton, troubleNote } from './help.js';
 import { iconPicker } from './iconpick.js';
 import { feedFilters } from './feedfilters.js';
 import { pageOf, pageFor } from './modpage.js';
-import { S, onLeave, go, href, path, moduleById, styleOf, entryName, applyDraft, draftChanged, matrixClock, problemOf, problemLine } from './app.js';
+import { S, onLeave, go, href, path, moduleById, styleOf, entryName, applyDraft, draftChanged, matrixClock, problemOf, problemLine, saved } from './app.js';
+import { daysBox } from './schedules.js';
 import { MOST_TIMES, mins, valid, joined, sentence, sleepTime, meetsSleep, suggest, moved } from './times.js';
 import { panelPreview } from './panelpreview.js';
 
@@ -41,7 +42,7 @@ export function render(view, match) {
   const untilApply = h('span', null, 'Nothing changes on the panel until you apply.');
   const onPanel = mod && e.module !== 'splash' ? panelPreview({ index: i,   // (a Splash item has no draft: it plays the Splash files)
     draft: () => ({ module: e.module, style: e.style || undefined, seconds: e.seconds, settings: e.settings, enabled: e.enabled,
-      times: e.times?.length ? e.times : undefined }),   // (as applyDraft sends it: the Matrix checks it as it would a save)
+      times: e.times?.length ? e.times : undefined, days: saved(e).days, playlists: saved(e).playlists }),   // (as applyDraft sends it: the Matrix checks it as it would a save)
     onState: (on) => { untilApply.textContent = on ? 'The panel is showing them too, for now. Nothing is saved until you apply.' : 'Nothing changes on the panel until you apply.'; } }) : null;
   onLeave(() => onPanel?.stop());   // Save, Apply, Cancel or any other way out: the panel goes back to the playlist
   const head = h('div', { class: 'editor-head' },
@@ -252,7 +253,7 @@ export function render(view, match) {
       else if (focus >= 0) document.getElementById(`f-time-${focus}-from`)?.focus();
     }
     paint();
-    return h('fieldset', { class: 'when-plays', id: 'when-plays' }, h('legend', { class: 'strong' }, 'When it plays'), choice, some);
+    return h('fieldset', { class: 'when-plays', id: 'when-plays' }, h('legend', { class: 'strong' }, 'When it plays'), choice, some, daysBox(e, changed));
   }
   /** A time that can't be saved yet (an empty box, or From the same as To): its first box, to send the focus to. */
   const badTime = () => { const k = e.times.findIndex((t) => !valid(t)); return k < 0 ? null : document.getElementById(`f-time-${k}-${e.times[k].from ? 'to' : 'from'}`); };
