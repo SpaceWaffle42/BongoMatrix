@@ -12,7 +12,9 @@ The built-in animals are our own pixel art in the house style, drawn in the Matr
 follows her pose: side-on, curled up, head down... from `tools/house_pets_src/pets/<pN>/poses.json`),
 its tuning and its own home (day, empty bowl, night base), all in `<kind>.webp.b64`. The eight places
 (garden, beach, snow, space, library, tatami, forest, moon) are in `places/`; the four bigger rooms (living
-room and big garden 96x48, playroom and oasis 128x64: floors, walls, props and plants) in `rooms/`.
+room and big garden 96x48, playroom and oasis 128x64: floors, walls, props and plants) in `rooms/`. The living
+room's floor and the big garden's lawn carry on past their edges in `rooms/beyond` (`room-<key>-beyond.json`, 128x64
+in the room's own coordinates): a 128x32 or 64x64 panel shows it round the room instead of a dark band.
 
 Each home, place and room also lists the pieces that stand on its floor with their depth key (the floor row
 they stand on; `tools/house_pets_src/homes/ground.json` says how each is worked out): the pet, her toys and those
