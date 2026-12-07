@@ -31,8 +31,6 @@ import subprocess
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from PIL import Image, ImageSequence
-
 from bongo import daylight, fade, media, playlists
 from bongo.player import Entry
 

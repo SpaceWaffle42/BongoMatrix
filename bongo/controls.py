@@ -29,7 +29,7 @@ LIMITS = {"sleep": (1.0, 6),   # sleep and wake together: 6 changes in ten minut
 WINDOW = 600.0
 MOST_AT_ONCE = 8                 # asks taken from one tick (bongo.module.Panel.MOST)
 MESSAGE_TEXT, MESSAGE_TITLE, MESSAGE_SECONDS = 120, 40, (3, 30)
-MESSAGE_DATA = 2048              # bytes of a pop-up's ``data``, as JSON in UTF-8 (bongo.popups.MOST_DATA: 2 KB)
+MESSAGE_DATA = 2048              # bytes of a pop-up's ``data``, as JSON in UTF-8 (2 KB)
 MESSAGE_DEPTH = 8                # levels of lists and objects in it, at most
 LONGEST_SLEEP = 7 * 24 * 60      # minutes: the dashboard's own longest Sleep now
 

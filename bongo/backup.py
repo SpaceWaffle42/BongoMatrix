@@ -44,14 +44,12 @@ import copy
 import datetime as dt
 import json
 import logging
-import os
 import re
-import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bongo import config as cfg, media, secretlike
+from bongo import config as cfg, durable, media, secretlike
 
 log = logging.getLogger("bongo.backup")
 
@@ -93,10 +91,6 @@ def slug(name) -> str:
 
 def file_name(name, day: dt.date) -> str:
     return f"{slug(name)}-{day.isoformat()}{SUFFIX}"
-
-
-def _names(value) -> tuple:
-    return (value,) if isinstance(value, str) else tuple(n for n in (value or ()) if isinstance(n, str))
 
 
 def _declared(module, name: str, style: str | None = None) -> bool:
@@ -250,14 +244,8 @@ def remember(config_path, file: str, size: int, at: dt.datetime) -> None:
     path = state_path(config_path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".backup-state-")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump({"last": {"file": file, "bytes": size, "at": at.isoformat(timespec="seconds")}}, f)
-            os.replace(tmp, path)
-        except OSError:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        note = {"last": {"file": file, "bytes": size, "at": at.isoformat(timespec="seconds")}}
+        durable.write_text(path, json.dumps(note), 0o600)
     except OSError as error:
         log.warning("couldn't note the last backup: %s", error)
 

@@ -28,7 +28,6 @@ import os
 import re
 import shutil
 import stat
-import tempfile
 import threading
 import time
 import urllib.error
@@ -106,17 +105,7 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".modules-")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(state, f, indent=1)
-        durable.replace(tmp, path)
-    except OSError:   # (a full card: nothing half-written is left behind)
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    durable.write_text(path, json.dumps(state, indent=1), 0o600)
 
 
 def installed() -> dict[str, dict]:
@@ -665,6 +654,7 @@ def fetch(url: str, secret: str | None = None) -> tuple[bytes, dict]:
 def _choice(entry: dict, state: dict) -> dict:
     """One module of a repository, as the picker shows it."""
     from bongo import abilities
+    from bongo.linkfetch import newer
     out = {"folder": entry["folder"]}
     if "problem" in entry:
         return {**out, "problem": entry["problem"]}
@@ -673,12 +663,7 @@ def _choice(entry: dict, state: dict) -> dict:
     return {**out, "id": m["id"], "name": m["name"], "version": m["version"], "author": m["author"],
             "description": m.get("description", ""), "sites": m["sites"], "abilities": abilities.words(m.get("abilities")),
             "installed": have.get("version") if have else None,
-            "newer": bool(have) and _newer(m["version"], str(have.get("version", "")))}
-
-
-def _newer(new: str, old: str) -> bool:
-    from bongo.linkfetch import _newer as newer
-    return newer(new, old)
+            "newer": bool(have) and newer(m["version"], str(have.get("version", "")))}
 
 
 def start(source: str, *, url: str | None = None, upload: Path | None = None, upload_name: str = "",

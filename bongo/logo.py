@@ -48,17 +48,3 @@ def png(style: str = "normal", colour: str | None = None, size: int = 32, tile: 
         _made[key] = (sprite, out.getvalue())
     return _made[key][1]
 
-
-def svg(style: str = "normal") -> str:
-    """The logo as an SVG, a square per pixel: ``bongo/web/static/logo.svg`` is this, for a copy of the pages
-    with no Matrix behind it (the ?demo dashboard). A test keeps the file in step with the drawing."""
-    mark = sprites.load(STYLES.get(style, "logo"), own=False).frame(0)
-    paths: dict[str, str] = {}
-    for y in range(mark.height):
-        for x in range(mark.width):
-            r, g, b, a = mark.getpixel((x, y))
-            if a:
-                paths[f"#{r:02x}{g:02x}{b:02x}"] = paths.get(f"#{r:02x}{g:02x}{b:02x}", "") + f"M{x} {y}h1v1h-1z"
-    body = "".join(f'<path fill="{c}" d="{d}"/>' for c, d in sorted(paths.items()))
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {mark.width} {mark.height}" '
-            f'shape-rendering="crispEdges">{body}</svg>\n')

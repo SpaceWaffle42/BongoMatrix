@@ -30,7 +30,6 @@ _clock = time.monotonic   # (the tests' own clock in their place)
 POPUP_FPS = 20          # frames a second a pop-up is shown at; a look with a lower ``fps`` is drawn at its own rate
 LOOK_WAIT = 2.0         # s one frame of a look may take before the pop-up gives up on it (as an imported frame's wait)
 MOST_SECONDS = 30.0     # s a pop-up may keep the panel in all, a look still busy or its words included
-MOST_DATA = 2048        # bytes of ``data``, as JSON in UTF-8 (2 KB)
 READ_FROM, READ_EACH = 3.0, 0.25    # s to read the words if the look fails: a start, and each character...
 READ_LEAST, READ_MOST = 5.0, 20.0   # ...never less than 5 s, never more than 20 (a module keeps its words short)
 
@@ -148,11 +147,6 @@ class Popup:
         if self.plain is not None:
             return not self.finished           # (its words have their own time, past the look's)
         return self.look is not None and flag(self.look, "busy")
-
-    @property
-    def shown_as(self) -> str:
-        """"look" or "words": what the panel is showing (for tests and the log)."""
-        return "words" if self.plain is not None or self.failed else "look"
 
     def act(self, name: str) -> None:
         if self.look is not None:

@@ -39,12 +39,12 @@ class Reading(NamedTuple):
     ok: bool
 
 
-UNITS = {"temperature": "°C", "humidity": "%", "pressure": "hPa", "light": "lx"}   # the known kinds (bongo.hardware.rules)
 SAMPLE_READINGS = {"temperature": 21.5, "humidity": 45.0, "pressure": 1013.0, "light": 300.0}   # what previews read
 
 
 def sample_readings(kinds=None, given: dict | None = None) -> dict:
     """Readings for a preview: the samples (or ``given``: {kind: value}, ``bongo preview --reading``), read just now."""
+    from bongo.hardware.rules import UNITS   # the known kinds (the pure rules, loaded only when asked)
     now = time.time()
     return {k: {"value": float((given or {}).get(k, SAMPLE_READINGS[k])), "unit": UNITS[k], "at": now, "ok": True}
             for k in (UNITS if kinds is None else kinds) if k in UNITS}
@@ -52,6 +52,7 @@ def sample_readings(kinds=None, given: dict | None = None) -> dict:
 
 def clean_readings(raw) -> dict:
     """Readings as the Matrix sends them, kept only if they are the right shape: {kind: {"value", "unit", "at", "ok"}}."""
+    from bongo.hardware.rules import UNITS
     out = {}
     for kind, r in (raw.items() if isinstance(raw, dict) else ()):
         if kind not in UNITS or not isinstance(r, dict):

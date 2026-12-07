@@ -403,17 +403,7 @@ def read_project(path: Path) -> dict:
 
 def _write(text: str, target: Path) -> None:
     """The file's text onto the card, whole or not at all."""
-    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".saving-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(text)
-            out.flush()
-            os.fsync(out.fileno())   # whole on the card before it takes the old one's place: a pulled plug loses nothing
-        os.chmod(tmp, 0o644)
-        durable.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    durable.write_text(target, text, 0o644)
 
 
 def save_project(data) -> str:

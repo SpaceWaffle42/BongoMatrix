@@ -20,7 +20,6 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
-import logging
 import re
 import socket
 import ssl
@@ -28,8 +27,6 @@ import time
 import urllib.parse
 
 from bongo.addons import MANIFEST, MOST_DOWNLOAD, USER_AGENT, ImportProblem
-
-log = logging.getLogger("bongo.addons")
 
 SOURCES = "@sources"           # bongo/private.py's key for the tokens of import sources (never a module id: "@")
 TIMEOUT = 20                   # s for each connection and each wait for an answer
@@ -126,11 +123,6 @@ def home_ip(address: str) -> bool:
 
 
 # -- where it is: never this Matrix ------------------------------------------------------------------------------
-def own_address(ip) -> bool:
-    from bongo.sandbox.gate import own_address as own
-    return own(ip)
-
-
 def look_up(host: str, port: int) -> list[str] | None:
     from bongo.sandbox.gate import look_up as find
     return find(host, port, LOOK_UP_WAIT)
@@ -146,7 +138,7 @@ def self_reason(address: str) -> str | None:
         ip = ip.ipv4_mapped
     if ip.is_loopback or ip.is_unspecified:
         return "is this Matrix itself"
-    from bongo.sandbox.gate import TUNNELS
+    from bongo.sandbox.gate import TUNNELS, own_address
     if isinstance(ip, ipaddress.IPv6Address) and any(ip in net for net in TUNNELS):
         return "is an IPv4 address inside an IPv6 one, which isn't allowed"
     if ip.is_link_local:
@@ -448,7 +440,7 @@ def _version(text) -> tuple | None:
     return tuple(int(n) for n in m.group(1).split(".")), m.group(2)
 
 
-def _newer(new, old) -> bool:
+def newer(new, old) -> bool:
     """Whether version ``new`` is higher than ``old``: numbers compared part by part (a missing part is 0, so 1.0 is
     1.0.0), a pre-release (1.0.0-rc.1) older than its release. Anything that can't be read is never newer."""
     a, b = _version(new), _version(old)
@@ -496,6 +488,6 @@ def gitlab_update(info: dict) -> dict | None:
     except FileNotFoundError:
         return None                                       # (not in that tag or branch: nothing to offer)
     version = manifest.get("version") if isinstance(manifest, dict) else None
-    if isinstance(version, str) and _newer(version, str(info.get("version", ""))):
+    if isinstance(version, str) and newer(version, str(info.get("version", ""))):
         return {"version": version.strip()[:20], "ref": ref, "ref_kind": kind}
     return None

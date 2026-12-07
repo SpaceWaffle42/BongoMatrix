@@ -43,14 +43,6 @@ def risk(panel: dict | None) -> dict:
     return {key: value for key, value in snapshot(panel).items() if key in RISK}
 
 
-def _read(path: Path):
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     durable.write_text(path, json.dumps(data))   # whole or not at all, on the card for good (a power cut here is the very case)
@@ -81,7 +73,7 @@ class Guard:
         self.data = self.config_path.parent
         self.clock, self.restart = clock, restart
         self.trial: dict | None = None      # {"was": snapshot, "trying": risk, "until": clock time or None}
-        self.reverted: dict | None = _read(self.data / NOTICE)
+        self.reverted: dict | None = cfg._read(self.data / NOTICE)
         self._up: float | None = None       # when the display came up
         self.restart_needed = False         # the settings were put back but the display can't restart itself: it still runs the tried ones
         self._seen = -STABLE_SECONDS        # when the running settings were last noted as working
@@ -96,14 +88,14 @@ class Guard:
         with self._lock:
             config = cfg.load(self.config_path)
             self.running = snapshot(config["panel"])
-            good = _read(self.data / GOOD)
+            good = cfg._read(self.data / GOOD)
             good = snapshot(good) if good else None   # (a file with keys missing counts them as the defaults)
             trying = risk(config["panel"])
             if not good or all(good.get(key) == value for key, value in trying.items()):
                 _remove(self.data / TRIAL)
                 self.trial = None
                 return config
-            seen = _read(self.data / TRIAL)
+            seen = cfg._read(self.data / TRIAL)
             starts = (seen or {}).get("starts", 0) if (seen or {}).get("trying") == trying else 0
             starts += 1
             if starts > MAX_STARTS:
@@ -139,7 +131,7 @@ class Guard:
                 log.warning("panel settings check: %s", error)
 
     def _remember(self) -> None:   # (what is running, not what is saved: a saved change that hasn't started yet hasn't worked)
-        if _read(self.data / GOOD) != self.running:
+        if cfg._read(self.data / GOOD) != self.running:
             _write(self.data / GOOD, self.running)
 
     def keep(self) -> bool:
@@ -160,7 +152,7 @@ class Guard:
             return True
 
     def _back(self, why: str) -> None:
-        good = snapshot(_read(self.data / GOOD) or self.trial["was"])
+        good = snapshot(cfg._read(self.data / GOOD) or self.trial["was"])
         driving = self.running   # what the display is driving now: the tried settings
         self._put_back(good, self.trial["trying"], why)
         self._up = None   # until the restart, nothing more is noted as having worked
@@ -191,13 +183,13 @@ class Guard:
 
     # -- from the dashboard ----------------------------------------------------------------------------------
     def can_restore(self) -> bool:
-        good = _read(self.data / GOOD)
+        good = cfg._read(self.data / GOOD)
         return bool(good) and snapshot(good) != snapshot(cfg.load(self.config_path)["panel"])
 
     def restore(self) -> bool:
         """Put the last working panel settings into the config (the display needs a restart to use them)."""
         with self._lock:
-            good = _read(self.data / GOOD)
+            good = cfg._read(self.data / GOOD)
             if not good:
                 return False
             self._write_panel(good)
@@ -239,29 +231,26 @@ def register(app, body, save_lock=None) -> None:
     if save_lock is not None and _guard is not None:
         _guard.save_lock = save_lock
 
-    def guard():
-        return current()
-
     @app.get("/api/panel/guard")
     def panel_guard_status():
-        g = guard()
+        g = current()
         if g is None:
             return jsonify(running=snapshot(None), trial=None, reverted=None, can_restore=False, active=False)
         return jsonify(active=True, **g.status())
 
     @app.post("/api/panel/keep")
     def panel_keep():
-        g = guard()
+        g = current()
         return jsonify(ok=bool(g and g.keep()))
 
     @app.post("/api/panel/back")
     def panel_back():
-        g = guard()
+        g = current()
         return jsonify(ok=bool(g and g.go_back()))
 
     @app.post("/api/panel/restore")
     def panel_restore():
-        g = guard()
+        g = current()
         if not (g and g.restore()):
             return jsonify(error="There are no earlier working panel settings to go back to yet"), 409
         from bongo import power
@@ -274,7 +263,7 @@ def register(app, body, save_lock=None) -> None:
 
     @app.post("/api/panel/dismiss")
     def panel_dismiss():
-        g = guard()
+        g = current()
         if g:
             g.dismiss()
         return jsonify(ok=True)
