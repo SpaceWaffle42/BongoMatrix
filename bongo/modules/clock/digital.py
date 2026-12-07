@@ -6,6 +6,7 @@ import datetime as dt
 import numpy as np
 from PIL import Image, ImageDraw
 
+from bongo.colours import rgb
 from bongo.module import Style
 
 from .common import HOURS, colon_on, digits, glow, hm, ink_box, tall
@@ -26,10 +27,10 @@ class Big(Style):
 
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
-        img = Image.new("RGB", (w, h), _rgb(self.settings["background"]))
+        img = Image.new("RGB", (w, h), rgb(self.settings["background"]))
         d = ImageDraw.Draw(img)
         small = self.ctx.fonts("5x7")
-        colour = _rgb(self.settings["colour"])
+        colour = rgb(self.settings["colour"])
         hours, minutes = hm(now, self.settings["hours"]).split(":")
         colon_w = 6                                          # a 2 px colon with 2 px each side
         for name in (self.settings["font"], *self.SMALLER):   # the chosen font, or the biggest that fits
@@ -60,7 +61,7 @@ class Big(Style):
             for yy in (mid - 3, mid + 2):                    # two dots centred on the digits
                 d.rectangle([cx, yy, cx + 1, yy + 1], fill=colour)
         if dated:
-            shade = tuple(c * 3 // 4 for c in colour) if self.settings["date_matches_colour"] else _rgb(self.settings["date_colour"])
+            shade = tuple(c * 3 // 4 for c in colour) if self.settings["date_matches_colour"] else rgb(self.settings["date_colour"])
             small.draw(img, (w - small.width(date)) // 2, date_line, date, shade)   # a dimmer shade of the time, or your own
         return img
 
@@ -166,7 +167,7 @@ class Seven(Style):
         W, H = self.ctx.width, self.ctx.height
         img = Image.new("RGB", (W, H))
         d = ImageDraw.Draw(img)
-        on = _rgb(self.settings["colour"])
+        on = rgb(self.settings["colour"])
         off = tuple(max(3, c // 12) for c in on)
 
         def digit(x, y, ch, w, h, th):
@@ -208,14 +209,9 @@ class Seven(Style):
         small = self.ctx.fonts("tom-thumb")
         if SEC_GAP and sy - 2 - small.cap >= 0:
             small.draw(out, x + (2 * self.SW + 2 - small.width("SEC")) // 2, sy - 2, "SEC", tuple(v // 2 for v in on))
-        bg = _rgb(self.settings["background"])
+        bg = rgb(self.settings["background"])
         if any(bg):   # the lit LEDs (and their glow) over the background: it shows through only where they're dark
             led = np.asarray(out, float)
             lit = led.max(axis=2, keepdims=True) / 255
             out = Image.fromarray(np.clip(led + np.array(bg, float) * (1 - lit), 0, 255).astype(np.uint8))
         return out
-
-
-def _rgb(hex_colour: str):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))

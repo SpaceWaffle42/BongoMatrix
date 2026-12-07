@@ -19,6 +19,7 @@ from functools import lru_cache
 from PIL import Image, ImageChops
 
 from bongo import sprites
+from bongo.colours import rgb
 from bongo.holidays.sky import sunrise_sunset
 from bongo.module import Style
 
@@ -80,7 +81,7 @@ class SeasonalTree(Style):
             except (FileNotFoundError, ValueError):
                 self.critters[who] = None
         self.big, self.small = self.ctx.fonts("5x7"), self.ctx.fonts("tom-thumb")
-        self.ink = tuple(int(s["time_colour"][i:i + 2], 16) for i in (1, 3, 5))
+        self.ink = rgb(s["time_colour"])
         self._day = None
 
     # -- where we are in the year, and in the day ---------------------------------------------------

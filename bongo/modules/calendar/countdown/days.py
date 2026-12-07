@@ -1,5 +1,5 @@
 """Days: a big day count with a small label; under a day it becomes HH:MM (M:SS under an hour)."""
-from .common import Base, time_left
+from .common import Base
 from PIL import Image
 
 from bongo.module import Style
@@ -20,18 +20,11 @@ class Days(Base, Style):
         return min(self.small.width(text), self.tiny.width(text)) <= self.ctx.width - 2
 
     def render(self, now):
-        picked = self.pick(now)
-        if picked is None:
-            return self.idle_frame(now)
-        left, progress, over = picked
-        if over:
-            return self.done_frame(now)
+        frame, count = self.counting(now)
+        if frame is not None:
+            return frame
+        _, progress, text, unit = count
         label = self.title
-        if left >= 86400:
-            n = self.days_left(now)
-            text, unit = str(n), "DAY" if n == 1 else "DAYS"
-        else:
-            text, unit = time_left(left), "LEFT"
         w, h = self.ctx.width, self.ctx.height
         caption = f"{unit} TO {label}"
         if not self.fits(caption) and self.fits(f"TO {label}"):  # too long: alternate unit / label every 3s

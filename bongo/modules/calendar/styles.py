@@ -11,17 +11,16 @@ import threading
 import numpy as np
 from PIL import Image, ImageDraw
 
-from bongo import holidays, icons
+from bongo import colours, holidays, icons
 from bongo.module import Style
 
 from bongo.scroll import HOLD, Scrolls
 
 
 def rgb(value: str) -> tuple:
-    h = str(value).lstrip("#")
-    if len(h) != 6:
+    if len(str(value).lstrip("#")) != 6:
         raise ValueError(f"calendar: bad colour {value!r}, expected #RRGGBB")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return colours.rgb(str(value))
 
 
 PAST = 0.45    # a day or letter that has gone by: dimmer, but still read at low brightness

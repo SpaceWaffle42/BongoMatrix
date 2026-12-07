@@ -7,10 +7,11 @@ import math
 import numpy as np
 from PIL import Image, ImageFilter
 
+from bongo.colours import rgb
 from bongo.module import Style
 
 from . import astro
-from .look import gradient, local, rgb, to_image
+from .look import gradient, local, to_image
 
 MARIA = ((-.30, -.25, .30, .45), (.12, -.38, .22, .40), (.30, .02, .24, .35), (-.12, .20, .30, .30),
          (-.45, .10, .14, .30), (.05, .55, .18, .22), (.40, .38, .12, .22))  # x, y, radius, darkness

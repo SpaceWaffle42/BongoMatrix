@@ -7,21 +7,13 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
+from bongo.colours import mix, rgb
 from bongo.fonts import middle
 from bongo.module import Style
 from bongo.player import OVERRUN
 from bongo.scroll import HOLD, Scrolls
 
 from . import data
-
-
-def rgb(value: str) -> tuple[int, int, int]:
-    value = value.lstrip("#")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def mix(a, b, t: float) -> tuple[int, ...]:
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
 def wrap(font, text, width):

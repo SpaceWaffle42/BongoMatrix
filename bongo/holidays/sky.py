@@ -116,11 +116,6 @@ def sun_enters_sign(sign: int, start: dt.datetime) -> dt.datetime:
     return _crossing(sidereal_sun, sign * 30.0, start, 0.9856)
 
 
-def tithi(when: dt.datetime) -> int:
-    """The lunar day in effect, 1-30: 1-15 the bright half (15 = full moon), 16-30 the dark (30 = new)."""
-    return int(elongation(when) // 12) + 1
-
-
 def sunrise_sunset(day: dt.date, lat: float, lon: float, tz: dt.tzinfo) -> tuple[dt.datetime, dt.datetime]:
     """Local sunrise and sunset (NOAA's simple formula, a minute or two out: plenty here)."""
     n = day.timetuple().tm_yday

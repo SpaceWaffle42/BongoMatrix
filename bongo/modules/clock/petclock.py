@@ -13,7 +13,6 @@ another Matrix showing the same pet shows the same visits.
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import math
 from functools import lru_cache
 
@@ -25,7 +24,7 @@ from bongo.modules.pet.art import load, missing
 from bongo.modules.pet.styles import away_now
 from bongo.pets import wearing
 
-from .common import HOURS, hm, scaled
+from .common import HOURS, hm, scaled, unit
 
 W, H, FLOOR = 64, 32, 32
 BASE = 19                       # baseline of the time: digits on rows 9-18
@@ -37,19 +36,14 @@ SCENES = ("walk_by", "behind", "ball", "jump_on", "scratch", "nap", "colon")
 TALL_SCENES = ("walk_by", "peek", "ball", "nap")   # for a pet whose ears would reach the digits
 
 
-def _unit(*parts) -> float:
-    """A repeatable number in [0, 1) from ``parts``."""
-    return int.from_bytes(hashlib.sha256("|".join(map(str, parts)).encode()).digest()[:8], "big") / 2 ** 64
-
-
 @lru_cache(maxsize=64)
 def visits(day: dt.date, often: bool, scenes: tuple = SCENES) -> dict:
     """{roll index in the day: scene} for the rolls that bring a visit."""
     out, streak = {}, 0
     for k in range(24 * 3600 // ROLL):
         chance = 1.0 if often else 0.25 / 2 ** streak
-        if _unit(day, k, "visit") < chance:
-            out[k] = scenes[int(_unit(day, k, "scene") * len(scenes))]
+        if unit(day, k, "visit") < chance:
+            out[k] = scenes[int(unit(day, k, "scene") * len(scenes))]
             streak += 1
         else:
             streak = 0

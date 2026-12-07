@@ -11,8 +11,11 @@ through the whole year.
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 from dataclasses import dataclass, field
+
+from bongo import colours
+
+from ..common import unit
 
 SPRING_STARTS = {"north": (3, 1), "south": (9, 1)}
 
@@ -30,26 +33,17 @@ def season_name(f: float) -> str:
     return ("spring", "summer", "autumn", "winter")[min(3, int(f * 4))]
 
 
-def unit(*parts) -> float:
-    """A repeatable number in [0, 1) from ``parts`` (the same on every Matrix, after every restart)."""
-    return int.from_bytes(hashlib.sha256("|".join(map(str, parts)).encode()).digest()[:8], "big") / 2 ** 64
-
-
 def mix(a, b, k: float):
-    k = 0.0 if k < 0 else 1.0 if k > 1 else k
-    return tuple(round(a[i] + (b[i] - a[i]) * k) for i in range(3))
+    """``colours.mix`` of the first three channels, with ``k`` held to 0..1."""
+    return colours.mix(a[:3], b[:3], 0.0 if k < 0 else 1.0 if k > 1 else k)
 
 
 def dim(c, k: float):
     return tuple(max(0, min(255, round(v * k))) for v in c)
 
 
-def hexc(h: str):
-    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
-
-
-def ramp(*colours) -> tuple:
-    return tuple(hexc(c) for c in colours)   # tone 1 (lit) to tone 4 (in shadow)
+def ramp(*tones) -> tuple:
+    return tuple(colours.rgb(c) for c in tones)   # tone 1 (lit) to tone 4 (in shadow)
 
 
 @dataclass(frozen=True)
@@ -184,19 +178,3 @@ def fruit_colour(tree: Tree, apple, f: float):
     if not set_ <= f < falls:
         return None
     return mix((150, 200, 60), c, (f - set_) / (ripe - set_))         # small and green, reddening as it ripens
-
-
-def stage(tree: Tree, f: float) -> str:
-    """A few words for the dashboard: where the tree is in its year."""
-    sp = SPECIES.get(tree.kind, SPECIES["apple"])
-    if sp.blossom and sp.blossom[0] <= f < sp.blossom[1]:
-        return "In blossom"
-    if f < sp.buds:
-        return "Bare"
-    if f < sp.leafed:
-        return "Coming into leaf"
-    if f < sp.turns[0]:
-        return "In full leaf"
-    if f < sp.falls[1]:
-        return "Leaves turning and falling"
-    return "Bare"

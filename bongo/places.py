@@ -20,11 +20,6 @@ class NoKey(Exception):
     """No OpenWeather API key saved yet: nothing to search with."""
 
 
-def fetch_json(url: str):
-    from bongo.modules.weather import data   # (its fetch: a timeout, and the key never in an error)
-    return data.fetch_json(url)
-
-
 def label(place: dict) -> str:
     """"Cheltenham, England, GB": town, region (when it adds something) and country code."""
     parts = [place.get("name", "")]
@@ -40,7 +35,7 @@ def search(query: str, count: int = 5) -> list[dict]:
     """Up to ``count`` places matching ``query``: [{label, name, region, country, latitude, longitude}].
     Raises NoKey with no OpenWeather key, ``weather.data.Refused`` when OpenWeather refuses it, OSError
     when it can't be reached."""
-    from bongo.modules.weather import key as keys
+    from bongo.modules.weather import data, key as keys   # (data's fetch: a timeout, and the key never in an error)
     key = keys.get()
     if not key:   # (asked first, so the dashboard can say so before anything is typed)
         raise NoKey("Add your OpenWeather API key in Settings > Weather to search for places")
@@ -50,7 +45,7 @@ def search(query: str, count: int = 5) -> list[dict]:
     hit = _cache.get(query.lower())
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1][:count]
-    answer = fetch_json(f"{URL}?{urllib.parse.urlencode({'q': query, 'limit': 5, 'appid': key})}")
+    answer = data.fetch_json(f"{URL}?{urllib.parse.urlencode({'q': query, 'limit': 5, 'appid': key})}")
     out, seen = [], set()
     for p in answer if isinstance(answer, list) else []:
         try:

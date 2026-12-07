@@ -1,7 +1,7 @@
 """Tearoff: a desk-calendar page with the target month on the header and the day count in ink."""
 from bongo.module import Style
 
-from .common import Base, cap, colon_drop, fit_font, mix, time_left
+from .common import Base, cap, colon_drop, fit_font, mix
 
 # LEDs show light, so the page is a dim warm glow and the ink is bright (dark ink reads as holes).
 PAGE, INK, HOLE = (52, 42, 30), (255, 244, 222), (8, 6, 4)
@@ -10,22 +10,12 @@ PAGE, INK, HOLE = (52, 42, 30), (255, 244, 222), (8, 6, 4)
 class Tearoff(Base, Style):
     fps = 5
 
-    def load_fonts(self):
-        self.small = self.ctx.fonts("tom-thumb")
-
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
-        picked = self.pick(now)
-        if picked is None:
-            return self.idle_frame(now)
-        left, progress, over = picked
-        if over:
-            return self.done_frame(now)
-        if left >= 86400:
-            n = self.days_left(now)
-            text, unit = str(n), "DAY" if n == 1 else "DAYS"
-        else:
-            text, unit = time_left(left), "LEFT"
+        frame, count = self.counting(now)
+        if frame is not None:
+            return frame
+        _, progress, text, unit = count
         img = self.paint([], progress)
         pw = min(w - 6, 40)
         x0, y0, y1 = (w - pw) // 2, 0, h - 2  # page spans y0..y1 inclusive, just above the bar

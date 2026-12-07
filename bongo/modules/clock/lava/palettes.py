@@ -1,4 +1,5 @@
 """Colour sets for both Lava Lamp styles."""
+from bongo import colours
 
 NAMED = {
     "black": "#000000", "red": "#ff0000", "yellow": "#ffff00", "orange": "#ffa500",
@@ -75,8 +76,7 @@ METRO_SWATCHES = {name: [p["bg_top"], p["mid"], p["core"]] for name, p in METRO.
 
 
 def rgb(value: str) -> tuple[int, int, int]:
-    value = NAMED.get(value, value).lstrip("#")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+    return colours.rgb(NAMED.get(value, value))
 
 
 # -- custom palettes ------------------------------------------------------------------------
@@ -87,8 +87,7 @@ CUSTOM_KEYS = ("background", "wax", "highlight")
 
 
 def _mix(a, b, k):
-    a, b = rgb(a), rgb(b)
-    return "#%02X%02X%02X" % tuple(round(x + (y - x) * k) for x, y in zip(a, b))
+    return "#%02X%02X%02X" % colours.mix(rgb(a), rgb(b), k)
 
 
 def metro_from(background: str, wax: str, highlight: str) -> dict:

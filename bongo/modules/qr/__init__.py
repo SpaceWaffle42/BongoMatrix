@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
+from bongo.colours import rgb
 from bongo.module import Module, Style
 from bongo.scroll import HOLD, Scrolls
 
@@ -57,8 +58,7 @@ class Base(Scrolls, Style):
         self.f57 = self.ctx.fonts("5x7")
         self.started = None
         self.reads = 0.0                                     # s the line along the bottom takes to go round once (0: it fits)
-        hexed = lambda k: tuple(int(self.settings[k].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
-        self.WHITE, self.AMBER, self.BG = hexed("label_colour"), hexed("accent"), hexed("background")
+        self.WHITE, self.AMBER, self.BG = (rgb(self.settings[k]) for k in ("label_colour", "accent", "background"))
 
     def seconds(self, now):
         if self.started is None:

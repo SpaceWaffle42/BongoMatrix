@@ -7,11 +7,12 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
+from bongo.colours import rgb
 from bongo.fonts import names
 from bongo.module import Style
 
 from . import astro
-from .look import add_blob, gradient, local, rgb, to_image
+from .look import add_blob, gradient, local, to_image
 
 #            elevation  top colour        bottom colour
 SKY = ((-18, (4, 7, 24), (2, 3, 12)), (-12, (10, 12, 40), (20, 16, 50)), (-6, (38, 28, 86), (150, 70, 80)),

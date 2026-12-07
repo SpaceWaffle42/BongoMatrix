@@ -3,7 +3,7 @@ from PIL import Image, ImageDraw
 
 from bongo.module import Style
 
-from .common import Base, cap, fit_font, mix, time_items, time_left
+from .common import Base, cap, fit_font, mix, time_items
 
 WINDOW = 30 * 86400
 K = 4  # supersampling factor
@@ -11,9 +11,6 @@ K = 4  # supersampling factor
 
 class Ring(Base, Style):
     fps = 5
-
-    def load_fonts(self):
-        self.small = self.ctx.fonts("tom-thumb")
 
     def ring(self, d, thick, frac):
         """(track mask, arc mask), each drawn at K x and box-downsampled to d x d."""
@@ -27,17 +24,10 @@ class Ring(Base, Style):
 
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
-        picked = self.pick(now)
-        if picked is None:
-            return self.idle_frame(now)
-        left, progress, over = picked
-        if over:
-            return self.done_frame(now)
-        if left >= 86400:
-            n = self.days_left(now)
-            text, unit = str(n), "DAY" if n == 1 else "DAYS"
-        else:
-            text, unit = time_left(left), "LEFT"
+        frame, count = self.counting(now)
+        if frame is not None:
+            return frame
+        left, progress, text, unit = count
         frac = min(1.0, left / WINDOW)
         label_h = 7 if h >= 22 else 0
         span = d = max(8, min(h - 3 - label_h, int(w * .42)))   # (rows the ring and the count share)

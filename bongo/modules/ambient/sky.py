@@ -50,7 +50,6 @@ class Aurora(Sim):
         x = np.arange(self.W)
         ridge = self.H * (0.80 + 0.06 * np.sin(x / 9 + 1) + 0.03 * np.sin(x / 3.7)) - 1
         self.ground = self.ys >= ridge[None, :]
-        self.rim = (self.ys >= ridge[None, :]) & (self.ys < ridge[None, :] + 1)
         self.rays = [self.r.uniform(0.6, 1.0, self.W) for _ in range(3)]   # per-column ray strength
         above = np.clip(ridge[None, :] - self.ys, 0, None)
         self.base = np.clip((above - 1) / 5, 0, 1) ** 2        # curtains fade out just above the ridge (no bright rim on it)

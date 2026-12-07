@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from bongo import icons
+from bongo.colours import mix, rgb
 from bongo.holidays import label
 
 from bongo.scroll import HOLD, Scrolls
@@ -53,11 +54,6 @@ def seconds(a, b) -> float:
     return (b - a).total_seconds()
 
 
-def rgb(hex_colour):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-
-
 class Base(Scrolls):
     """Mixin giving a style its background, text drawing and bar. Styles supply fonts and layout."""
     def setup(self):
@@ -70,6 +66,9 @@ class Base(Scrolls):
         self.accent = self.module_accent = rgb(s["accent"])
         self.load_fonts()
 
+    def load_fonts(self):
+        self.small = self.ctx.fonts("tom-thumb")
+
     def counted(self) -> list[dict]:
         """Your dates; with none, the holidays the Calendar shows."""
         return self.settings["events"] or [{"title": label(h), "holiday": h} for h in self.settings.get("holidays", [])]
@@ -78,7 +77,7 @@ class Base(Scrolls):
         """Choose the event to show now; sets title, target, message and accent for this frame.
         Returns (whole seconds left, progress 0-1, is it on now?), or None with nothing coming up."""
         from .events import current
-        self.now_showing = on = current(self.counted(), now)
+        on = current(self.counted(), now)
         if on is None:
             self.accent, self.icon = self.module_accent, None
             return None
@@ -97,6 +96,21 @@ class Base(Scrolls):
         span = seconds(on.start, on.target)
         progress = 1.0 if span <= 0 else min(1.0, max(0.0, seconds(on.start, now) / span))
         return max(0, int(left)), progress, left <= 0
+
+    def counting(self, now):
+        """(a whole frame, None) with nothing coming up (idle) or once it's here (done); else (None, (whole seconds
+        left, progress 0-1, the count, its unit)): the count is the days to go ("41", "DAYS"), or under a day
+        ``time_left`` ("09:59", "LEFT")."""
+        picked = self.pick(now)
+        if picked is None:
+            return self.idle_frame(now), None
+        left, progress, over = picked
+        if over:
+            return self.done_frame(now), None
+        if left >= 86400:
+            n = self.days_left(now)
+            return None, (left, progress, str(n), "DAY" if n == 1 else "DAYS")
+        return None, (left, progress, time_left(left), "LEFT")
 
     def days_left(self, now) -> int:
         """Days to go as a calendar counts them (sleeps): on 14 November, Christmas is 41 days off,
@@ -181,8 +195,3 @@ def fit_font(fonts, names, text, max_w, max_h):
         if f.width(text) <= max_w and cap(f) <= max_h:
             return f
     return fonts(names[-1])
-
-
-def mix(a, b, k):
-    """Blend colour a towards b by k (0-1)."""
-    return tuple(round(x + (y - x) * k) for x, y in zip(a, b))

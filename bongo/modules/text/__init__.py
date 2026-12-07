@@ -2,6 +2,7 @@
 import math
 import re
 
+from bongo import colours
 from bongo.fonts import align_x, names
 from bongo.module import Module, Style
 from bongo.scroll import HOLD, Scrolls
@@ -34,10 +35,9 @@ def readable(font, text: str) -> str:
 
 
 def colour(value: str) -> tuple:
-    h = str(value).lstrip("#")
-    if len(h) != 6:
+    if len(str(value).lstrip("#")) != 6:
         raise ValueError(f"text: bad colour {value!r}, expected #RRGGBB")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return colours.rgb(str(value))
 
 
 class _Base(Style):

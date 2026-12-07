@@ -22,7 +22,7 @@ from functools import lru_cache
 from typing import Callable, NamedTuple
 
 from . import chinese, hebrew, hijri, hindu
-from .rules import date_in_year, easter, orthodox_easter  # noqa: F401  (easter is part of the API)
+from .rules import date_in_year
 
 
 class Holiday(NamedTuple):
@@ -195,15 +195,3 @@ def choice_groups() -> dict[str, str]:
 def choice_labels() -> dict[str, str]:
     """id -> the holiday's name, for the dashboard."""
     return {rule_id: h.label for rule_id, h in RULES.items()}
-
-
-def resolve(target, now):
-    """``next:<id|spec>`` -> (midnight of next occurrence, label); anything else is an ISO datetime."""
-    if not target.startswith("next:"):
-        d = dt.datetime.fromisoformat(target)  # same rules as countdown.common.parse
-        if now.tzinfo is None:
-            return d.replace(tzinfo=None), None
-        return (d.replace(tzinfo=now.tzinfo) if d.tzinfo is None else d), None
-    key = target[5:].strip().lower()
-    day = next_date(key, now.date())
-    return dt.datetime.combine(day, dt.time(), tzinfo=now.tzinfo), RULES[key].label if key in RULES else key

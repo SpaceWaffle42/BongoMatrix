@@ -9,6 +9,7 @@ import threading
 from PIL import Image, ImageDraw, ImageSequence
 
 from bongo import media as library
+from bongo.colours import rgb
 from bongo.module import Module, Style
 
 MAX_FRAMES = library.MAX_FRAMES
@@ -84,17 +85,6 @@ def keep(key, kept):
             del ready[next(iter(ready))]
 
 
-def rgb(hex_colour):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def locate(file):
-    """The file a setting names (``built-in/x.gif`` or ``uploaded/y.mp4``), or None. Paths outside
-    the two media folders are never opened (see bongo/media.py)."""
-    return library.resolve(file)
-
-
 class Fit(Style):
     """Whole image visible, letterboxed on the background colour."""
     fps = 20
@@ -118,7 +108,7 @@ class Fit(Style):
         self.frames, self.ends = [], []
         self.moving = False   # a GIF or video (a GIF can be one long frame); a still never "plays through"
         try:
-            path = locate(s["file"])
+            path = library.resolve(s["file"])   # (None outside the two media folders: bongo/media.py)
             if path is None:
                 raise OSError("no media")
             # a playlist comes back to the same file every pass: decode and scale it once, not each time

@@ -45,10 +45,10 @@ from functools import lru_cache
 from PIL import Image, ImageDraw
 
 from .art import W, H, at_size, load
+from .places import ZZZ
 from .scenes import LYING, STANCE, Script, ball_home
 
 GAP = 2                       # px kept between pets (council)
-ZZZ = (200, 210, 255)
 HEART_MS = 1700
 HOME_MS = 9000                # how long the homecoming lasts once the pet is back
 LEAVE_MOST = 25000            # ms a visitor going home may wait for a clear way to the door before it just goes
@@ -80,7 +80,6 @@ class Job:
         self.at, self.kind, self.snap = at, kind, snap     # (when its plan starts: it must be done by then)
         self.done = self.cancelled = False
         self.error = None
-        self.slices = 0
         self._work = work
         self._go, self._back = threading.Semaphore(0), threading.Semaphore(0)
         self._until = 0.0
@@ -114,7 +113,6 @@ class Job:
         """Let it run for up to ``ms`` (SLICE_MS; from where it stopped): True once it's done."""
         if not self.done:
             self._until = time.perf_counter() + (SLICE_MS if ms is None else ms) / 1000
-            self.slices += 1
             if self._thread is None:
                 self._thread = threading.Thread(target=self._main, name="playdate plan", daemon=True)
                 self._thread.start()
@@ -344,7 +342,6 @@ class Playdate:
         self.asked_out: dict = {}                          # visitor -> when it was first meant to go
         self._no_way: set = set()                          # where everyone was at moments with no way out found
         self.job: Job | None = None                        # a plan being worked out a slice a frame (keep_up)
-        self.hurried = 0                                   # (tests) frames that had to wait for the rest of a plan
         self.door = self._door()
 
     # -- the door (visitors come and go by it; the pet coming home walks in through it) ----------------------------
@@ -1210,13 +1207,12 @@ class Playdate:
             self._restore(job.snap)
 
     def _work_on(self, clock: float) -> None:
-        """A slice of the plan being worked out; all the rest of it once its start is due (``hurried``)."""
+        """A slice of the plan being worked out; all the rest of it once its start is due."""
         job = self.job
         if job is None:
             return
         try:
             if not job.step() and clock >= job.at - 100:  # (due: the rest of it now)
-                self.hurried += 1
                 job.finish()
         except BaseException:
             self.job = None

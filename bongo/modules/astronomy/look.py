@@ -7,11 +7,6 @@ import numpy as np
 from PIL import Image
 
 
-def rgb(value: str) -> tuple[int, int, int]:
-    value = value.lstrip("#")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
-
-
 def local(now: dt.datetime) -> dt.datetime:
     """Aware version of ``now``: naive times are UTC."""
     return now.replace(tzinfo=dt.timezone.utc) if now.tzinfo is None else now

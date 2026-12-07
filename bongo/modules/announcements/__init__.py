@@ -9,16 +9,11 @@ import math
 import numpy as np
 from PIL import Image, ImageFilter
 
+from bongo.colours import rgb
 from bongo.fonts import middle
 from bongo.module import Module, Style
+from bongo.playlists import DAYS
 from bongo.scroll import HOLD, Scrolls
-
-DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-
-
-def rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
 def _when(text, now):

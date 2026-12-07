@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
+from bongo.colours import rgb
 from bongo.module import Style
 
 from .common import HOURS, digits
@@ -36,9 +37,9 @@ class Binary(Style):
     def render(self, now):
         s_ = self.settings
         pairs = [s_["hours_colour"], s_["minutes_colour"], s_["seconds_colour"]]
-        colours = [tuple(int(p.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) for p in pairs for _ in (0, 1)]
-        bg = tuple(int(s_["background"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
-        digit_colour = tuple(int(s_["digit_colour"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        colours = [rgb(p) for p in pairs for _ in (0, 1)]
+        bg = rgb(s_["background"])
+        digit_colour = rgb(s_["digit_colour"])
         w, h = self.ctx.width, self.ctx.height
         img = Image.new("RGB", (w, h), bg)
         d = ImageDraw.Draw(img)
