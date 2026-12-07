@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw
 from bongo.pets import art_file
 
 from . import art
-from .places import DEEP_ZZZ, ZZZ, mix, rgb, shade
+from .places import DEEP_ZZZ, ZZZ, fireflies, put, rgb, shade
 from .scenes import Stage
 
 MEDIUM, LARGE = (96, 48), (128, 64)
@@ -39,22 +39,6 @@ def sheet() -> tuple[dict, dict, dict]:
 def pieces() -> dict:
     """Every prop and plant by name."""
     return sheet()[1]
-
-
-def put(img, x, y, c, a=1.0):
-    if 0 <= x < img.width and 0 <= y < img.height:
-        px = img.load()
-        px[int(x), int(y)] = mix(px[int(x), int(y)][:3], c, a)
-
-
-def fireflies(img, t, spots, colour=rgb("e8ff7a"), halo=rgb("9cd04a")):
-    for k, (cx, cy) in enumerate(spots):
-        x = cx + 8 * math.sin(t / 2300 + k * 1.7)
-        y = cy + 4 * math.sin(t / 1700 + k * 2.3)
-        pulse = (0.5 + 0.5 * math.sin(t / 900 + k * 2.1)) ** 2
-        put(img, x, y, colour, pulse)
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            put(img, x + dx, y + dy, halo, pulse * 0.35)
 
 
 def butterfly(img, t, cx, cy, reach, colour, phase=0.0):

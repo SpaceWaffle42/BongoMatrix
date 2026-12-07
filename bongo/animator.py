@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image, ImageSequence, UnidentifiedImageError
 
 from bongo import durable, media
+from bongo.colours import rgb
 
 MAX_FRAMES = 300
 MAX_SIDE = 128                    # a canvas is 1 to 128 pixels each way
@@ -43,7 +44,7 @@ def colour(value, background):
         return background
     if not isinstance(value, str) or not HEX.fullmatch(value):
         raise ValueError(f"colours look like #ff8800, not {str(value)[:20]!r}")
-    return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+    return rgb(value)
 
 
 def encode_gif(frames: list[tuple[Image.Image, int]], loop: bool = True, nearest: bool = True, report: dict | None = None) -> bytes:
@@ -402,17 +403,7 @@ def read_project(path: Path) -> dict:
 
 def _write(text: str, target: Path) -> None:
     """The file's text onto the card, whole or not at all."""
-    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".saving-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(text)
-            out.flush()
-            os.fsync(out.fileno())   # whole on the card before it takes the old one's place: a pulled plug loses nothing
-        os.chmod(tmp, 0o644)
-        durable.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    durable.write_text(target, text, 0o644)
 
 
 def save_project(data) -> str:
@@ -541,7 +532,7 @@ def thumbnail(name: str) -> tuple[bytes, str]:
         project = read_project(path)
         project["frames"] = project["frames"][:THUMB_FRAMES]   # flatten reads every frame it is given
         shots = flatten(project)
-        bg = tuple(int(project["background"][i:i + 2], 16) for i in (1, 3, 5))
+        bg = rgb(project["background"])
         pick = next((img for img, _ in shots if img.getchannel("A").getbbox() is not None), shots[0][0])
         flat = Image.new("RGB", pick.size, bg)
         flat.paste(pick, mask=pick.getchannel("A"))
@@ -564,8 +555,8 @@ def flatten(project: dict) -> list[tuple[Image.Image, int]]:
     or with the project's background colour where nothing is; a light layer adds its colours. The same
     sums as ``compose`` in js/animator-tools.js, so the panel shows what the Animator showed."""
     width, height, count = project["width"], project["height"], project["width"] * project["height"]
-    palette = [tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in project["palette"]]
-    background = tuple(int(project["background"][i:i + 2], 16) for i in (1, 3, 5))
+    palette = [rgb(c) for c in project["palette"]]
+    background = rgb(project["background"])
     layers, before, out = project["layers"], None, []
     for frame in project["frames"]:
         cels = [before[k] if before and (cel == "=" or layers[k]["shared"]) else _cel(cel, palette, count)

@@ -16,9 +16,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
-import os
 import secrets
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -91,15 +89,7 @@ class Pairing:
 
     def _save(self, devices: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(devices, f, indent=2)
-            os.chmod(tmp, 0o600)
-            durable.replace(tmp, self.path)
-        except BaseException:   # (a full card: the half-written temporary file must not stay and fill it further)
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        durable.write_text(self.path, json.dumps(devices, indent=2), 0o600)
 
     # -- the flow ------------------------------------------------------------------------
     def show_pin(self, paired: bool = True) -> float:

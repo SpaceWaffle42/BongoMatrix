@@ -708,13 +708,9 @@ MODES = {f.__name__: f for f in (idle, eating, washing, playing, zoomies, nappin
                                   asking, hungry, name_tag, begging, grumpy, scratching, toy)}
 
 
-def record(art: Art, mode: str, name: str, enter: Shot | None = None, stage: Stage = HOUSE) -> list[Shot]:
-    """One scene's shots. ``enter``: the last shot of the scene before, so this one carries on from
-    where she is (the room, the ball and any Zs carry over); None: it starts afresh."""
-    return script_for(art, mode, name, enter, stage).shots
-
-
 def script_for(art: Art, mode: str, name: str, enter: Shot | None = None, stage: Stage = HOUSE) -> Script:
+    """One scene. ``enter``: the last shot of the scene before, so this one carries on from where she is (the
+    room, the ball and any Zs carry over); None: it starts afresh."""
     script = Script(art, stage, cat=list(stage.centre))
     script.ball = list(ball_home(art, stage))
     if enter is not None:

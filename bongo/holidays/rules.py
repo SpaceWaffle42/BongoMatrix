@@ -9,7 +9,8 @@ import calendar
 import datetime as dt
 import re
 
-DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+from bongo.playlists import DAYS
+
 ORDINALS = {"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "last": -1}
 
 

@@ -6,7 +6,7 @@ import { get, post, put, del } from './api.js';
 import { h, icon, toggle, toast } from './ui.js';
 import { S, saveConfig, href, onLeave } from './app.js';
 
-export const EXPERIMENTAL = 'Experimental, untested on real hardware';
+const EXPERIMENTAL = 'Experimental, untested on real hardware';
 const NONE = 'Not connected';
 const code = (a) => parseInt(String(a), 16);
 const isEeprom = (a) => code(a) >= 0x50 && code(a) <= 0x57;
@@ -20,7 +20,7 @@ export const inSentence = (label) => (/^[A-Z][a-z]/.test(label) ? label.charAt(0
 
 /** An address with a risk (hardware-scoping.md, section 6): what it usually is, then what it can do. ``label``: the
  *  device the owner gave it to ("Keep it only if this really is your soil sensor"). ``text``: the Matrix's own words. */
-export function addressWarning(address, text, label = null) {
+function addressWarning(address, text, label = null) {
   const lead = isEeprom(address) ? `${address} is where memory chips (EEPROMs) usually are.`
     : isPower(address) ? `${address} is often a power or charging chip.` : `${address}:`;
   const rest = isEeprom(address) ? 'It can overwrite the data stored on this chip.'
@@ -31,7 +31,7 @@ export function addressWarning(address, text, label = null) {
 
 /** "Test the button" (the box and a module's card): the next press within 20 s is caught by the Matrix, not passed to
  *  the module, and said here: "Press it now…", then "Pressed: it works" (or that none came). */
-export function testButton(moduleId, name) {
+function testButton(moduleId, name) {
   const said = h('span', { role: 'status', class: 'tiny muted' });
   let timer = null, gone = false;
   const b = h('button', { type: 'button', class: 'btn small-btn' }, 'Test the button');

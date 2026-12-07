@@ -21,12 +21,9 @@ import numpy as np
 
 from PIL import Image
 
+from bongo.colours import rgb
+
 W, H = 64, 32
-
-
-def rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
 def mix(a, b, k):
@@ -38,7 +35,7 @@ def shade(c, k):
 
 
 def put(img, x, y, c, a=1.0):
-    if 0 <= x < W and 0 <= y < H:
+    if 0 <= x < img.width and 0 <= y < img.height:
         px = img.load()
         old = px[int(x), int(y)][:3]
         px[int(x), int(y)] = mix(old, c, a)

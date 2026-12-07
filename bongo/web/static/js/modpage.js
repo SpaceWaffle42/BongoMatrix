@@ -5,7 +5,7 @@ import { h, toast } from './ui.js';
 import { go, moduleById } from './app.js';
 
 /** A script a page may name: a bare file name (bongo/module.py checks the same on the Matrix). */
-export const PAGE_SCRIPT = /^[a-z0-9_-]+\.js$/;
+const PAGE_SCRIPT = /^[a-z0-9_-]+\.js$/;
 export const validPage = (page) => !!page && typeof page.script === 'string' && PAGE_SCRIPT.test(page.script);
 
 /** Where a module's settings page is. */

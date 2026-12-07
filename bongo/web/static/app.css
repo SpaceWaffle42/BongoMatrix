@@ -885,6 +885,35 @@ body[data-route="/animator"] .view > .stack { flex: 1; gap: 0; min-height: 0; }
 .hw-stress { color: var(--amber-hover); font-weight: 600; }
 .tag.hw-tag-s { margin-left: 0; font-size: 11px; }
 
+/* Settings > Schedules, the Playlist page's playlist tabs and the Now page's Playlist now (js/schedules.js) */
+.sched-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 520px) { .sched-row { grid-template-columns: 72px minmax(0, 1fr); gap: 8px; } }
+.pls-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.pls-tab { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 12px; border: 1px solid var(--line-2); background: var(--page); color: var(--soft); text-align: left; min-width: 0; }
+.pls-tab:hover { color: var(--text); border-color: #3A3F47; }
+.pls-tab[aria-pressed="true"] { background: var(--amber-card); border-color: var(--amber); color: var(--text); }
+.pls-tab .when-text { display: flex; flex-direction: column; min-width: 0; }
+.pls-tab .when-text small { color: var(--muted); font-size: 12px; }
+.pls-tab .live { padding: 1px 6px; background: var(--amber); color: var(--ink); font-size: 10px; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+@media (max-width: 719.98px) { .pls-tab { flex: 1 1 100%; } .pls-tab .live { margin-left: auto; } }
+.pl-swatch { width: 12px; height: 12px; flex: none; display: inline-block; }
+.pl-window { padding: 14px; border: 1px solid var(--line); background: var(--page); }
+.day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.day-chips .chip { min-width: 52px; justify-content: center; }
+.day-chips .chip.quick { min-width: 0; min-height: 36px; font-size: 12px; border-style: dashed; }
+.days-box { padding-top: 12px; clear: both; }
+.days-hint { clear: both; padding-top: 10px; }
+.nowpl { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--amber); background: var(--amber-card); }
+.nowpl .pl-swatch { width: 16px; height: 16px; }
+.radio-list { display: flex; flex-direction: column; gap: 6px; }
+.radio-list label { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; border: 1px solid var(--line-2); cursor: pointer; }
+.radio-list label:has(input:checked) { border-color: var(--amber); background: var(--amber-card); }
+.radio-list input { accent-color: var(--amber); width: 18px; height: 18px; }
+.pl-tick { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.pl-tick.on { color: var(--soft); }
+.pl-card.not-in .led-frame, .pl-card.not-in .pl-text { opacity: .4; }
+.day-chips .chip[aria-pressed="true"] { background: var(--amber-bg); border-color: var(--amber); color: var(--amber-hover); }
+
 /* An imported module's own page (/m/<id>, js/modframe.js): its sealed frame fills the window under the top bar */
 body[data-route^="/m/"] { overflow: hidden; }
 body[data-route^="/m/"] .shell { height: 100vh; height: 100dvh; min-height: 0; }

@@ -5,7 +5,7 @@
 export const MOST_TIMES = 4;
 const DAY = 1440;
 const pad = (n) => String(n).padStart(2, '0');
-// (as strict as the Matrix is: bongo/config.py, _CLOCK)
+// (as strict as the Matrix is: bongo/playlists.py, _CLOCK)
 export const mins = (t) => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(t || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
 export const hhmm = (m) => `${pad(Math.floor((((m % DAY) + DAY) % DAY) / 60))}:${pad((((m % DAY) + DAY) % DAY) % 60)}`;
 /** A time the Matrix will take: both ends set, and not the same. */

@@ -6,6 +6,7 @@ import math
 
 from PIL import Image, ImageDraw
 
+from bongo.colours import rgb
 from bongo.module import Style
 
 from .common import scaled
@@ -27,7 +28,7 @@ class Dial(Style):
                 "month_colour": "#AFAFB9"}
 
     def render(self, now):
-        c = {k: _rgb(v) for k, v in self.settings.items() if isinstance(v, str) and v.startswith("#")}
+        c = {k: rgb(v) for k, v in self.settings.items() if isinstance(v, str) and v.startswith("#")}
         w, h = self.ctx.width, self.ctx.height
         size = min(H, h, w)                                  # the face is a square as tall as the safe area allows
         cx, cy, r = 64, 64, 54
@@ -87,7 +88,7 @@ class Minimal(Style):
                 "dot_colour": "#5A5A64"}
 
     def render(self, now):
-        c = {k: _rgb(v) for k, v in self.settings.items() if isinstance(v, str) and v.startswith("#")}
+        c = {k: rgb(v) for k, v in self.settings.items() if isinstance(v, str) and v.startswith("#")}
         w, h = self.ctx.width, self.ctx.height
         img = Image.new("RGB", (w * S, h * S), c["background"])
         d = ImageDraw.Draw(img)
@@ -116,8 +117,3 @@ class Minimal(Style):
             elif n % 5 == 0:
                 out.putpixel((x, y), c["dot_colour"])
         return scaled(out, w, h, c["background"])
-
-
-def _rgb(hex_colour: str):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))

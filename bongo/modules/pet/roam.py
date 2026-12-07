@@ -17,11 +17,11 @@ import random
 import time
 
 from . import scenes
+from .places import ZZZ
 from .scenes import LYING, Script, Shot
 
 NIGHT = (22, 7)            # lights out from 22:00 until 07:00
 RATES = {"food": 1 / 1500, "sleep": 1 / 1100, "play": 1 / 420, "wash": 1 / 900}   # how fast each need grows, per second
-ZZZ = (200, 210, 255)      # (a room shows her Zs in its own colours, by day and by night)
 TREE_REST = 240            # seconds on the floor before she fancies the furniture again
 MARGIN = dt.timedelta(seconds=2)   # how much of her life either side of now is kept to hand
 

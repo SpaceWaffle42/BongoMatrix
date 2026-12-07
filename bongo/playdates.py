@@ -57,11 +57,9 @@ import http.client
 import io
 import json
 import logging
-import os
 import re
 import secrets
 import socket
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -316,15 +314,7 @@ class Service:
         with self._file_lock:
             path = Path(self.links_path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(links, f, indent=2)
-                os.chmod(tmp, 0o600)
-                durable.replace(tmp, path)
-            except BaseException:   # (a full card: the half-written temporary file must not stay and fill it further)
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            durable.write_text(path, json.dumps(links, indent=2), 0o600)
 
     def linked(self, peer: str) -> dict | None:
         """The link with Matrix ``peer`` if there is one in use (not one being forgotten)."""

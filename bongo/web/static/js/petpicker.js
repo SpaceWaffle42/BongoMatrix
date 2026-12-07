@@ -2,13 +2,13 @@
 // "shape.colour"), its name and what it wears. Used by the Pet page (petpage.js); nothing else knows about it.
 import { h, humanize, toggle } from './ui.js';
 
-export const PET_NAME = /^[A-Za-z0-9 '.!?-]{1,12}$/;
-export const NAME_EMPTY = 'Give your pet a name';
-export const NAME_RULE = "Names are 1 to 12 letters, digits or spaces (and ' . ! ? -), so they fit its name tag";
+const PET_NAME = /^[A-Za-z0-9 '.!?-]{1,12}$/;
+const NAME_EMPTY = 'Give your pet a name';
+const NAME_RULE = "Names are 1 to 12 letters, digits or spaces (and ' . ! ? -), so they fit its name tag";
 
 /** The name the Matrix gives this pet: the one saved (if it's a usable one), else its animal's own (the cat is Mochi, the
  *  dog Biscuit...), as ``pets.of`` does. ``kinds``: /api/pets' list; before it arrives only the cat's is known. */
-export function petName(saved, kinds) {
+function petName(saved, kinds) {
   const n = typeof saved?.name === 'string' ? saved.name.trim() : '';
   if (PET_NAME.test(n)) return n;
   const kind = saved?.kind || 'cat';

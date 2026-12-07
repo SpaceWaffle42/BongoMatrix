@@ -45,10 +45,6 @@ EVENT_ICONS = ("cake", "gift", "heart", "star", "party", "balloon", "ring", "mus
                "sun", "snowflake", "flower", "tree", "pumpkin", "egg", "fireworks")
 
 
-def names() -> list[str]:
-    return list(ICONS)
-
-
 def label(name: str) -> str:
     return LABELS.get(name, name.replace("_", " ").capitalize())
 

@@ -81,7 +81,7 @@ function line(text) {
   });
 }
 
-export function openHelp(guide) {
+function openHelp(guide) {
   const here = location.pathname;
   const links = (guide.links || []).filter((l) => !(l.route && (here === l.route || location.hash === `#${l.route}`)));
   const dlg = h('dialog', { class: 'dialog wide help', 'aria-labelledby': 'help-title' },

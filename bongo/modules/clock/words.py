@@ -5,6 +5,7 @@ import datetime as dt
 
 from PIL import Image
 
+from bongo.colours import rgb
 from bongo.module import Style
 
 HOUR_WORDS = ["TWELVE", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN"]
@@ -59,15 +60,15 @@ class WordGrid(Style):
 
     def render(self, now):
         w, h = self.ctx.width, self.ctx.height
-        img = Image.new("RGB", (w, h), _rgb(self.settings["background"]))
-        on = _rgb(self.settings["colour"])
+        img = Image.new("RGB", (w, h), rgb(self.settings["background"]))
+        on = rgb(self.settings["colour"])
         if w < GRID_W or h < GRID_H:   # the grid has no room to spare: a smaller safe area gets just its lit words
             words = fitted(lines(now), w, h, self.ctx.fonts("tom-thumb"))
             draw_lines(img, self.ctx.fonts, words, words, [on] * len(words))
             return img
         font = self.ctx.fonts("tom-thumb")
         lit = lit_cells(now)
-        off = _rgb(self.settings["unlit_colour"])
+        off = rgb(self.settings["unlit_colour"])
         x0, y0 = (w - GRID_W) // 2, (h - GRID_H) // 2
         for r, row in enumerate(GRID):
             for c, ch in enumerate(row):
@@ -117,8 +118,8 @@ class WordLines(Style):
 
     def render(self, now):
         s = self.settings
-        colours = [_rgb(s["minutes_colour"]), _rgb(s["link_colour"]), _rgb(s["hour_colour"])]
-        img = Image.new("RGB", (self.ctx.width, self.ctx.height), _rgb(s["background"]))
+        colours = [rgb(s["minutes_colour"]), rgb(s["link_colour"]), rgb(s["hour_colour"])]
+        img = Image.new("RGB", (self.ctx.width, self.ctx.height), rgb(s["background"]))
         small = self.ctx.fonts("tom-thumb")
         words = fitted(lines(now), img.width, img.height, small)
         # when did these words start showing? (the phrase changes at x:x2:30, x:x7:30)
@@ -134,8 +135,3 @@ class WordLines(Style):
                 done += len(line) + 2
         draw_lines(img, self.ctx.fonts, words, shown, colours if len(words) == 3 else [colours[0], colours[2]])
         return img
-
-
-def _rgb(hex_colour: str):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))

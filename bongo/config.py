@@ -5,13 +5,11 @@ import copy
 import datetime as dt
 import json
 import logging
-import os
 import re
-import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from bongo import daylight, durable, fonts, media, paths, pets
+from bongo import daylight, durable, fonts, media, paths, pets, playlists as schedules
 from bongo.module import Context, Module
 from bongo.player import Entry
 from bongo.safe_area import SafeArea
@@ -105,19 +103,7 @@ def load(path: Path = DEFAULT_PATH) -> dict:
 
 def _write(path: Path, text: str) -> None:
     """Atomic and flushed to the card, so a power cut leaves the old file or the new one, never half."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        durable.replace(tmp, path)   # (and the rename: on the card for good)
-    except OSError:   # a full card, say: the file being replaced is untouched; don't leave the half-written one behind
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    durable.write_text(path, text, 0o600)
 
 
 def save(config: dict, path: Path = DEFAULT_PATH) -> None:
@@ -143,7 +129,9 @@ def playlist(config: dict, modules: dict[str, Module]) -> list[Entry]:
     """Configured playlist, or one entry per module (default style) when empty. Screens of a module
     that's switched off are kept in the list but skipped, like a screen switched off on its own."""
     off = modules_off(config)
-    entries = [Entry(**{**e, "enabled": e.get("enabled", True) and e["module"] not in off and not _popup_look(e, modules)})
+    switches = config.get("schedules") if isinstance(config.get("schedules"), dict) else {}
+    days = switches.get("days") is True   # Days for each screen off: the days are kept, but ignored (bongo/playlists.py)
+    entries = [Entry(**{**e, "enabled": e.get("enabled", True) and e["module"] not in off and not _popup_look(e, modules), **({} if days else {"days": []})})
                for e in config["playlist"] if isinstance(e, dict)]   # (validate() reports anything else)
     return entries or [Entry(module=m) for m, module in list(modules.items())    # (a copy: an import may change it)
                        if m not in off and module.default_style]                  # (one with no screens has nothing to play)
@@ -186,16 +174,17 @@ def context_factory(config: dict):
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
-        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice", "hardware"}
+        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice", "hardware",
+        "schedules", "playlists", "play_now"}   # (Settings > Schedules: bongo/playlists.py)
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
 RGB_SEQUENCES = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")   # the orders the LED driver knows (its led_rgb_sequence)
 PANEL = {"rows": (8, 128), "cols": (8, 256), "gpio_slowdown": (0, 5), "brightness": (1, 100), "limit_refresh": (0, 1000),
          "chain_length": (1, 8), "parallel": (1, 3)}
-ENTRY_KEYS = {"module", "style", "seconds", "settings", "enabled", "times"}
+ENTRY_KEYS = {"module", "style", "seconds", "settings", "enabled", "times", "days", "playlists"}
 MODULE_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")   # what a module's id can look like (bongo/addons.py's are tighter)
-MOST_PARKED = 40   # screens a playlist may keep for modules this Matrix doesn't have (switched off: see _entry)
+MOST_PARKED = 40   # screens a playlist may keep for modules this Matrix doesn't have (switched off: see entry_problems)
 
 
 def module_id(value) -> bool:
@@ -222,7 +211,6 @@ def _plain(entry: dict) -> bool:
 
 
 MOST_TIMES = 4   # times of day one playlist entry may have (Timing > When it plays)
-_CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
 def _number(value, low, high, whole=False) -> bool:
@@ -230,8 +218,9 @@ def _number(value, low, high, whole=False) -> bool:
     return ok and not isinstance(value, bool) and low <= value <= high
 
 
-def _entry(where: str, raw, modules: dict[str, Module]) -> list[str]:
-    """Problems with one playlist-style entry, checked on the raw JSON so nothing can crash later."""
+def entry_problems(where: str, raw, modules: dict[str, Module]) -> list[str]:
+    """Problems with one playlist-style entry, checked on the raw JSON so nothing can crash later: what a save would
+    say is wrong with it (the editor's Preview on the panel checks its draft with this before the panel shows it)."""
     if not isinstance(raw, dict):
         return [f"{where}: must be an object"]
     if unknown := set(raw) - ENTRY_KEYS:
@@ -250,6 +239,8 @@ def _entry(where: str, raw, modules: dict[str, Module]) -> list[str]:
         return [f"{where}: settings must be an object and style a name"]
     if "times" in raw and (problem := _times(raw["times"])):
         return [f"{where}: {problem}"]
+    if problem := schedules.entry_problem(raw):   # its days, and the playlists it's ticked into
+        return [f"{where}: {problem}"]
     if parked:
         return []
     try:
@@ -267,19 +258,13 @@ def _entry(where: str, raw, modules: dict[str, Module]) -> list[str]:
     return []
 
 
-def entry_problems(where: str, raw, modules: dict[str, Module]) -> list[str]:
-    """What a save would say is wrong with one playlist entry, on its own (the editor's Preview on the panel
-    checks its draft with this before the panel shows it)."""
-    return _entry(where, raw, modules)
-
-
 def _times(raw) -> str | None:
     """What's wrong with an entry's times of day (None: nothing). Left out means all day, so a list is never empty."""
     if not isinstance(raw, list) or not 1 <= len(raw) <= MOST_TIMES:
         return f"times must be a list of 1 to {MOST_TIMES} times (leave it out to play all day)"
     for t in raw:
         if not isinstance(t, dict) or set(t) != {"from", "to"} or not all(
-                isinstance(t[k], str) and _CLOCK.fullmatch(t[k]) for k in ("from", "to")):
+                isinstance(t[k], str) and schedules._CLOCK.fullmatch(t[k]) for k in ("from", "to")):
             return 'each time needs "from" and "to" as HH:MM, like {"from": "08:00", "to": "10:00"}'
         if t["from"] == t["to"]:
             return f"a time can't start and end at {t['from']}: change one, or leave times out to play all day"
@@ -560,6 +545,7 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
     if not isinstance(hardware, dict) or set(hardware) - {"enabled"} or not isinstance(hardware.get("enabled", False), bool):
         problems.append('hardware: {"enabled": true or false}')
     problems += location_problems(config.get("location"))
+    problems += schedules.problems(config)   # Settings > Schedules: playlists by time of day, days for each screen
     problems += daylight.problems(config.get("daylight"))
     name = config.get("name")
     if name is not None and not (isinstance(name, str) and len(name) <= 60):   # (the dashboard's status page reads it as text)
@@ -593,7 +579,7 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
         problems.append("playlist: must be a list")
         entries = []
     for i, raw in enumerate(entries):
-        problems += _entry(f"playlist[{i}]", raw, modules)
+        problems += entry_problems(f"playlist[{i}]", raw, modules)
     if sum(isinstance(e, dict) and not _installed(modules, e.get("module")) for e in entries) > MOST_PARKED:
         problems.append(f"playlist: at most {MOST_PARKED} screens of modules this Matrix doesn't have: remove some, "
                         "or import their modules first")

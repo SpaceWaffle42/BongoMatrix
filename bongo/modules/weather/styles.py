@@ -5,6 +5,7 @@ import time
 
 from PIL import Image
 
+from bongo.colours import rgb
 from bongo.fonts import align_x
 from bongo.module import Style
 from bongo.scroll import HOLD, Scrolls
@@ -12,11 +13,6 @@ from bongo.scroll import HOLD, Scrolls
 from . import data
 from .credit import Credit
 from .look import INK, condition, icon, icon_size, label, sky, temp_text
-
-
-def rgb(hex_colour):
-    h = hex_colour.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
 class _Weather(Scrolls, Style):

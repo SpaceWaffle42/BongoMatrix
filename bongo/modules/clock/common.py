@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import hashlib
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -43,8 +44,9 @@ def glow(img: Image.Image, radius: float = 2, strength: float = 1.0) -> Image.Im
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
 
-def centre(font, text: str, baseline: int, img: Image.Image, colour, width: int | None = None) -> None:
-    font.draw(img, ((width or img.width) - font.width(text)) // 2, baseline, text, colour)
+def unit(*parts) -> float:
+    """A repeatable number in [0, 1) from ``parts`` (the same on every Matrix, after every restart)."""
+    return int.from_bytes(hashlib.sha256("|".join(map(str, parts)).encode()).digest()[:8], "big") / 2 ** 64
 
 
 def tall(font, ch: str, height_scale: int = 2) -> Image.Image:

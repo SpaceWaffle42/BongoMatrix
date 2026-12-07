@@ -516,10 +516,6 @@ class Broker:
             queue = account.edges.setdefault(owner[1], collections.deque(maxlen=EDGES_KEPT))
             queue.append({"edge": msg["edge"], "at": time.monotonic() - msg["ago"]})
 
-    def has_grants(self, module_id: str) -> bool:
-        with self.lock:
-            return bool(self.grants.get(module_id))
-
     def paused(self, module_id: str) -> bool:
         account = self.accounts.get(module_id)
         return bool(account and account.paused_until > time.monotonic())

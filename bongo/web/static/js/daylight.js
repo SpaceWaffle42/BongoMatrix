@@ -7,7 +7,7 @@ import { S, onLeave } from './app.js';
 
 /** How gradual, in a word: [up to, word], as bongo/daylight.py WORDS. */
 export const WORDS = [[12, 'Quick'], [37, 'Fairly quick'], [62, 'Middle'], [87, 'Fairly gradual'], [100, 'Gradual']];
-export const wordFor = (g) => WORDS.find(([top]) => g <= top)[1];
+const wordFor = (g) => WORDS.find(([top]) => g <= top)[1];
 const MARKS = [[0, 'Quick'], [50, 'Middle'], [100, 'Gradual']];
 const NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs, text) => {
@@ -23,7 +23,7 @@ const clock = (minute) => `${String(Math.floor(minute / 60) % 24).padStart(2, '0
  *  Along it a minute is a real minute: ``d.minutes`` is how long today is (23 or 25 hours when the clocks
  *  change) and ``d.hours`` where each hour by the clock falls, so an hour that is skipped or comes twice is
  *  drawn as the day really goes. */
-export function drawCurve(svg, d, width) {
+function drawCurve(svg, d, width) {
   const W = Math.max(240, Math.round(width || 440)), H = 176, L = 36, R = 10, T = 10, B = 24;
   const long = d.minutes || 1440, every = W < 400 ? 6 : 3;
   const X = (m) => L + (W - L - R) * m / long, Y = (v) => T + (H - T - B) * (1 - v / 100);

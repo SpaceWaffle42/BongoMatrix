@@ -158,7 +158,6 @@ class Hub:
         self.in_module: dict[str, Bucket] = {}
         self.in_share: dict[tuple, Bucket] = {}   # (module, browser) -> its fair share of the module's 60 a second
         self.out_module: dict[str, Bucket] = {}
-        self.dropped = collections.Counter()   # (module, why) -> how many: for the tests and the log, never the page
         self._taken: dict[str, list] = {}       # module -> what its last ``take`` handed out (``put_back``)
         self.nudge = lambda module_id: None    # set by bongo/sandbox/background.py: a module has something waiting
 
@@ -268,7 +267,6 @@ class Hub:
         """(Under the lock.) A message for a page's module, if its browser (and the module) have room waiting."""
         box = self.inbox.setdefault(page.module_id, collections.deque())
         if self.held[(page.module_id, page.device_id)] >= MOST_INBOX_BROWSER or len(box) >= MOST_INBOX:
-            self.dropped[(page.module_id, "inbox")] += 1
             return False
         self.n += 1
         box.append((self.n, page.device_id, event))
@@ -302,7 +300,6 @@ class Hub:
             del self.held[key]
 
     def _dropped(self, module_id: str, why: str, page: Page | None = None) -> str:
-        self.dropped[(module_id, why)] += 1
         if page is not None and why == "rate" and self.clock() - page.slow_at >= SLOW_EVERY:
             page.slow_at = self.clock()
             if len(page.queue) < MOST_QUEUED:
@@ -363,20 +360,17 @@ class Hub:
                     continue
                 text = plain(item["data"])
                 if text is None or len(text.encode("utf-8")) > MOST_OUT:
-                    self.dropped[(module_id, "out size")] += 1
                     continue
                 to = item.get("to")
                 if to is not None and not isinstance(to, str):
                     continue
                 if not bucket.take():
-                    self.dropped[(module_id, "out rate")] += 1
                     continue
                 message = {"type": "message", "data": json.loads(text)}
                 for page in self.pages.values():
                     if page.module_id != module_id or page.closed or (to is not None and page.sender["device"] != to):
                         continue
                     if len(page.queue) >= MOST_QUEUED:
-                        self.dropped[(module_id, "queue")] += 1
                         continue
                     page.queue.append(message)
                 sent += 1

@@ -69,7 +69,7 @@ def _setting(text: str):
 
 def _reading(text: str) -> tuple[str, float]:
     """'temperature=19.5': what ``ctx.reading`` gives a preview (hardware, the known kinds)."""
-    from bongo.module import UNITS
+    from bongo.hardware.rules import UNITS
     kind, _, value = text.partition("=")
     if kind not in UNITS:
         raise argparse.ArgumentTypeError(f"{kind!r} isn't a kind of reading ({', '.join(UNITS)})")

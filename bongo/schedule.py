@@ -31,9 +31,7 @@ import subprocess
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from PIL import Image, ImageSequence
-
-from bongo import daylight, fade, media
+from bongo import daylight, fade, media, playlists
 from bongo.player import Entry
 
 STILL_SECONDS = 7.0
@@ -167,6 +165,7 @@ class Schedule:
     fade_seconds: float = fade.DEFAULT_SECONDS
     fade_curve: str = fade.DEFAULT_CURVE
     daylight: daylight.Daylight | None = None   # Follow daylight (bongo/daylight.py); None: one daytime brightness
+    plan: playlists.Plan | None = None   # playlists by time of day (bongo/playlists.py); None: every screen, as before
     rng: random.Random = field(default_factory=random.Random)
 
     @classmethod
@@ -193,6 +192,7 @@ class Schedule:
             fade_seconds=sleep.get("fade", fade.DEFAULT_SECONDS),
             fade_curve=sleep.get("curve", fade.DEFAULT_CURVE),
             daylight=daylight.Daylight.from_config(config),
+            plan=playlists.Plan.from_config(config),
         )
 
     # -- splash --------------------------------------------------------------------------

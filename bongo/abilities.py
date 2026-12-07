@@ -38,15 +38,12 @@ from __future__ import annotations
 import copy
 import ipaddress
 import json
-import logging
 import math
 import re
 import threading
 import time
 import types
 from pathlib import Path
-
-log = logging.getLogger("bongo.abilities")
 
 KNOWN = ("background", "stay", "controls", "home_address", "settings", "page", "address", "hardware")
 CONTROLS = ("status", "sleep", "brightness", "playback", "message")    # (bongo/controls.py does them)
@@ -69,7 +66,6 @@ PAGE_TICK = ("Let its page run in my browser. It can reach the internet from the
 PAGE_EXCLUDES = {"home_address": "a home-network address", "hardware": "hardware"}
 # "hardware" (module API 4): what a module may name, and how many of each
 HARDWARE_API = 4
-READINGS = ("temperature", "humidity", "pressure", "light")   # the known kinds of reading
 READING_WORDS = {"temperature": "temperature", "humidity": "humidity", "pressure": "air pressure", "light": "light level"}
 MOST_DEVICES = 4                    # buttons; and "gpio_in" inputs and "i2c" devices together (MOST_RAW)
 MOST_RAW = 4                        # "gpio_in" + "i2c" together: direct access (hardware-scoping.md, section 6)
@@ -228,15 +224,16 @@ def _hardware(asked, api, background: bool) -> dict:
         raise Problem(f'"abilities": "hardware" is {shape}, with at least one of them')
     out, names = {}, set()
     if "readings" in asked:
-        kinds = asked["readings"]
+        from bongo.hardware.rules import UNITS   # the known kinds of reading (the pure rules, loaded only when asked)
+        known, kinds = tuple(UNITS), asked["readings"]
         if (not isinstance(kinds, list) or not kinds or len(set(map(str, kinds))) != len(kinds)
                 or not all(isinstance(k, str) for k in kinds)):
-            raise Problem(f'"hardware": "readings" is a list of {", ".join(READINGS)} (each once)')
+            raise Problem(f'"hardware": "readings" is a list of {", ".join(known)} (each once)')
         for kind in kinds:
-            if kind not in READINGS:
-                raise Problem(f'"hardware": this Matrix has no reading called "{kind[:40]}" (it has {", ".join(READINGS)}). '
+            if kind not in known:
+                raise Problem(f'"hardware": this Matrix has no reading called "{kind[:40]}" (it has {", ".join(known)}). '
                               "If the name is right, the module needs a newer Matrix: update it in Settings > Software")
-        out["readings"] = [k for k in READINGS if k in kinds]
+        out["readings"] = [k for k in known if k in kinds]
 
     def devices(key: str, allowed: set, example: str) -> list:
         items = asked[key]

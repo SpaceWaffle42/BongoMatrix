@@ -39,7 +39,7 @@ from bongo.schema import describe
 
 STATIC = Path(__file__).with_name("static")
 ATTRIBUTION = Path(__file__).resolve().parents[2] / "resources" / "media" / "attribution"
-ATTRIBUTION_FILES = ("openweather_logo.webp", "openweather.svg", "openweather.png")
+ATTRIBUTION_FILES = ("openweather_logo.webp",)
 HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence")  # panel keys fixed until a restart
 COOKIE = "bongo_device"
 YEAR = 365 * 86400
@@ -1320,7 +1320,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         """Fetch a module from a link, check it and try it on a test screen (the page polls the job). A link that
         isn't GitHub needs the owner to have ticked its warnings (accept_source), and may bring a project's access
         token, kept only in the job until a module from it is installed."""
-        from bongo import linkfetch, private, standins
+        from bongo import linkfetch, standins
         data = body()
         url = str(data.get("url", "")).strip()[:500]
         one_at_a_time()
@@ -1927,6 +1927,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     # -- the Pet module's Playdates card, and the household's Matrixes asking each other (pet_playdates.py) --
     from bongo.web import pet_playdates
     pet_playdates.register(app, service=playdates, pairing=pairing, cookie=COOKIE)
+
+    # -- playlists by time of day: what's on now, and "Play Evening now" (bongo/web/schedules.py) --
+    from bongo.web import schedules
+    schedules.register(app, live=live, load=load, config_path=config_path, save_lock=save_lock)
 
     @app.get("/api/places")
     def place_search():

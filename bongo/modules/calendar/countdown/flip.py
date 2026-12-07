@@ -12,9 +12,6 @@ FLIP = 0.25  # seconds a flip takes
 class Flip(Base, Style):
     fps = 20
 
-    def load_fonts(self):
-        self.small = self.ctx.fonts("tom-thumb")
-
     def tile(self, text, font, w, h, letter=None):
         """One card: rounded, a touch lighter than the background, a hairline across the middle and
         the digits over it. (The hairline used to be drawn last and cut a row out of every digit.)
@@ -34,7 +31,7 @@ class Flip(Base, Style):
         block = cap(font) + 1 + cap(self.small)
         top = (h - block) // 2
         font.draw(img, x, top + cap(font), text, self.ink)
-        lf, ll = ink(self.small, letter)
+        _, ll = ink(self.small, letter)
         self.small.draw(img, w - 1 - ll, top + block, letter, mix(self.dark, self.accent, 0.8))
         return img
 

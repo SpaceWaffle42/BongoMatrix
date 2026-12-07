@@ -8,7 +8,7 @@ import { h, toast, clone, same } from './ui.js';
 import { S, onLeave, saveConfig } from './app.js';
 
 /** The decor saved for each animal: {kind: {slot: option}} (only what differs from its own home). */
-export const savedDecor = () => clone(S.config.pet?.decor || {});
+const savedDecor = () => clone(S.config.pet?.decor || {});
 
 /** host: { kind() (the animal picked on the page), changed() (the picked decor changed: draw the preview again) }.
  *  Returns the card, with ``decor()`` ({kind: {slot: option}} as picked here, for the preview), ``setKind(kind)`` (the

@@ -4,6 +4,7 @@ from __future__ import annotations
 from PIL import Image, ImageDraw
 
 from bongo import sprites
+from bongo.colours import rgb
 
 # WMO weather code -> condition
 def condition(code: int) -> str:
@@ -36,7 +37,6 @@ SKIES = {
     "storm": ("#261C36", "#0C0914"),
     "clear_night": ("#0B1230", "#03050F"), "partly_night": ("#0F1528", "#04060D"),
 }
-TEXT, ACCENT, DIM = (255, 244, 222), (255, 217, 168), (154, 161, 172)
 
 
 def label(code: int, is_day: bool) -> str:
@@ -47,7 +47,7 @@ def label(code: int, is_day: bool) -> str:
 def sky(code: int, is_day: bool, width: int, height: int) -> Image.Image:
     cond = condition(code)
     top, bottom = SKIES.get(f"{cond}_night" if not is_day else cond, SKIES[cond])
-    t, b = _rgb(top), _rgb(bottom)
+    t, b = rgb(top), rgb(bottom)
     img = Image.new("RGB", (width, height))
     draw = ImageDraw.Draw(img)
     for y in range(height):
@@ -105,8 +105,3 @@ def icon(code: int, is_day: bool, size: int, phase: float = 0.0) -> Image.Image:
 
 def temp_text(value: float) -> str:
     return f"{round(value)}°"
-
-
-def _rgb(value: str):
-    value = value.lstrip("#")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))

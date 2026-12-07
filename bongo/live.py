@@ -50,6 +50,7 @@ class Live:
         self.woke_early = False     # Wake was pressed in the sleep hours that have just ended: the panel is up already,
         #                             so no gentle rise after them (Follow daylight; the player clears it when it next sleeps)
         self.idle = False           # nothing is set to play now (every screen has times, and none is now)
+        self.playlist = None        # the playlist on now (bongo/playlists.py: Plan.pick), None asleep or before the first screen
         self.brightness: int | None = None  # set by hand (``set_brightness``); None follows the schedule
         self.brightness_until: dt.datetime | None = None   # when that ends by itself (None: when it is cleared)
         self._brightness_new = False        # set by hand since the player last looked: it says how long it lasts
@@ -278,6 +279,7 @@ class Live:
             "asleep": bool(until) or self.sleeping,
             "sleep_hours": self.sleep_hours,
             "idle": self.idle,
+            "playlist": self.playlist,   # {"playlist", "wanted", "fell_back", "by_hand"}: Playlists by time of day
             "staying": self.staying,
             "pushes": len(self.pushes),
             "preview": self.preview.public(),   # a draft from the editor is on the panel: who, and which screen

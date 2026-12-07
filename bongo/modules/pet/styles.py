@@ -13,6 +13,7 @@ from .art import H, W, at_size, floor_pieces, lit_night, load, missing, no_art
 from bongo.pets import wearing
 
 from . import decor, places, playdate, roam, rooms
+from .playdate import _paste
 from .scenes import BANNER_SLIDE_MS, MODES, STRIDE, TAG_RISE_MS, record_loop, stage_for
 
 # The engine's 3x5 font: tiny, and the same on every panel.
@@ -49,7 +50,7 @@ def overlay(draw, item, t, shot, life=float("inf"), view=(0, 0, W, H), head=CAT_
     ``view`` is the part of the room on screen (x, y, width, height): they are kept inside it."""
     kind, cx, cy = item[0], int(shot.cat[0]), int(shot.cat[1])
     cy += max(0, CAT_HEAD - head)   # a smaller pet: Zs, bubble, tag and grumble start lower, nearer her head
-    vx, vy, vw, vh = view
+    vx, vy, vw, _ = view
     if kind == "zzz":
         for k in range(2):
             p = ((t / 120) + k * 12) % 24
@@ -668,12 +669,6 @@ def ground(shot) -> float:
     """The floor row she stands on, for her size and her place in the draw order: her feet row, or up on a piece
     the row that piece stands on (blended over a jump: scenes.Script.jump_to), so climbing never shrinks her."""
     return shot.cat[1] if shot.ground is None else shot.ground
-
-
-def _paste(img, pic, x, y):
-    layer = Image.new("RGBA", img.size)
-    layer.paste(pic, (x, y), pic)
-    img.alpha_composite(layer)
 
 
 def mode_style(mode: str) -> type:

@@ -309,9 +309,3 @@ def verify(key: str, latitude: float = 51.5074, longitude: float = -0.1278) -> l
             _retry_at.pop(where, None)
         _keep(_slot(latitude, longitude, key), reading, key)
     return []
-
-
-def seed(settings: dict, reading: Reading) -> None:
-    """Put a reading (in °C and m/s, as ``parse`` gives it) in the cache (previews and tests)."""
-    with _lock:
-        _cache[slot(settings)] = reading

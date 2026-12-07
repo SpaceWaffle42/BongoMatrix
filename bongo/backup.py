@@ -4,7 +4,12 @@ A backup is ``<name>-matrix-YYYY-MM-DD.bongo.json``:
 
     {"bongo_backup": 1, "name": "Kitchen", "made": "2026-11-18T09:30:00+00:00", "version": "3.0.412",
      "addons": {"sports": "Sports"},
-     "config": {"playlist": [...], "splash": {...}, "sleep": {...}, "location": {...}, "timezone": "Europe/London"}}
+     "config": {"playlist": [...], "splash": {...}, "sleep": {...}, "location": {...}, "timezone": "Europe/London",
+                "schedules": {...}, "playlists": [...]}}
+
+``schedules`` and ``playlists`` (Settings > Schedules, bongo/playlists.py) came on 3 Dec 2026 (``ADDED``): a backup made
+before has neither and still restores, this Matrix keeping its own; an older Matrix restoring a newer backup leaves
+them out (as it does any part it doesn't know), so the format stays 1. "Play ... now" is never in a backup.
 
 What is never in one, and why it can't be:
 
@@ -39,14 +44,12 @@ import copy
 import datetime as dt
 import json
 import logging
-import os
 import re
-import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bongo import config as cfg, media, secretlike
+from bongo import config as cfg, durable, media, secretlike
 
 log = logging.getLogger("bongo.backup")
 
@@ -56,8 +59,11 @@ SUFFIX = ".bongo.json"
 MOST_BYTES = 1024 * 1024        # a backup is tens of KB: a file over this isn't one
 MOST_PLAYLIST = 60 * 1024       # a dashboard save sends the whole playlist and may be 64 KB (bongo/web): a restored
 #                                 playlist must still be one the dashboard can save
-SECTIONS = ("playlist", "splash", "sleep", "location", "timezone")   # all a backup holds of the config
-ENTRY = ("module", "style", "seconds", "settings", "enabled", "times")   # (config.ENTRY_KEYS)
+SECTIONS = ("playlist", "splash", "sleep", "location", "timezone")   # all a backup holds of the config...
+ADDED = ("schedules", "playlists")   # ...and, from 3 Dec 2026, these: an older backup has none and still restores (see above)
+SCHEDULES = ("playlists", "days", "keep")              # Settings > Schedules' switches
+PLAYLIST = ("id", "name", "days", "from", "to")        # one playlist besides Main
+ENTRY = ("module", "style", "seconds", "settings", "enabled", "times", "days", "playlists")   # (config.ENTRY_KEYS)
 SPLASH = ("sources", "speed", "fit", "enabled", "boot")
 SLEEP = ("sources", "speed", "fit", "enabled", "from", "to", "fade", "curve")   # not its brightness: that's the Matrix's own
 LOCATION = ("name", "latitude", "longitude")
@@ -85,10 +91,6 @@ def slug(name) -> str:
 
 def file_name(name, day: dt.date) -> str:
     return f"{slug(name)}-{day.isoformat()}{SUFFIX}"
-
-
-def _names(value) -> tuple:
-    return (value,) if isinstance(value, str) else tuple(n for n in (value or ()) if isinstance(n, str))
 
 
 def _declared(module, name: str, style: str | None = None) -> bool:
@@ -186,8 +188,20 @@ def make(config: dict, modules: dict, now: dt.datetime | None = None) -> dict:
                    **{k: m.name for k, m in list(modules.items()) if k in used and addons.is_imported(m)}},
         "config": {"playlist": playlist, "splash": _only(config.get("splash"), SPLASH),
                    "sleep": _only(config.get("sleep"), SLEEP), "location": _only(config.get("location"), LOCATION),
-                   "timezone": zone if isinstance(zone, str) and zone else None},
+                   "timezone": zone if isinstance(zone, str) and zone else None, **added(config)},
     }
+
+
+def added(config: dict) -> dict:
+    """The ``ADDED`` sections, only when this Matrix has them: a Matrix that never used Settings > Schedules makes a
+    backup just as before (and one restored where they are left out keeps that Matrix's own)."""
+    out = {}
+    if isinstance(config.get("schedules"), dict):
+        out["schedules"] = _only(config["schedules"], SCHEDULES)
+    lists = [_only(p, PLAYLIST) for p in config.get("playlists") or [] if isinstance(p, dict)] if isinstance(config.get("playlists"), list) else []
+    if lists:
+        out["playlists"] = lists
+    return out
 
 
 def onto(saved: dict | None, plan: "Plan") -> dict:
@@ -196,6 +210,11 @@ def onto(saved: dict | None, plan: "Plan") -> dict:
     out = copy.deepcopy(saved) if isinstance(saved, dict) else {}
     for key in SECTIONS:
         out[key] = copy.deepcopy(plan.config[key])
+    for key in (*ADDED, "play_now"):   # (kept as this Matrix had them when the backup has none; play_now goes with new playlists)
+        if key in plan.config:
+            out[key] = copy.deepcopy(plan.config[key])
+        else:
+            out.pop(key, None)
     return out
 
 
@@ -225,14 +244,8 @@ def remember(config_path, file: str, size: int, at: dt.datetime) -> None:
     path = state_path(config_path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".backup-state-")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump({"last": {"file": file, "bytes": size, "at": at.isoformat(timespec="seconds")}}, f)
-            os.replace(tmp, path)
-        except OSError:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        note = {"last": {"file": file, "bytes": size, "at": at.isoformat(timespec="seconds")}}
+        durable.write_text(path, json.dumps(note), 0o600)
     except OSError as error:
         log.warning("couldn't note the last backup: %s", error)
 
@@ -400,7 +413,7 @@ def _plan(data: dict, current: dict, modules: dict) -> Plan:
         raise _damaged(f"it has no {missing[0]}")
     if not isinstance(held["playlist"], list):
         raise _damaged("its playlist isn't a list of screens")
-    dropped = sorted(set(held) - set(SECTIONS))   # parts this version doesn't know (a newer one's): left where they are
+    dropped = sorted(set(held) - set(SECTIONS) - set(ADDED))   # parts this version doesn't know (a newer one's): left where they are
     playlist, left_out = [], {}
     for i, raw in enumerate(held["playlist"]):
         if not isinstance(raw, dict) or not cfg.module_id(raw.get("module")):
@@ -429,6 +442,21 @@ def _plan(data: dict, current: dict, modules: dict) -> Plan:
     if held["timezone"] is not None and not isinstance(held["timezone"], str):
         raise _damaged("its time zone isn't a name")
     merged["timezone"] = held["timezone"] or None
+    if "schedules" in held and "schedules" in ADDED:   # (ADDED: a backup from before 3 Dec 2026 has neither, and this Matrix keeps its own)
+        rule = held["schedules"]
+        if rule is not None and not isinstance(rule, dict):
+            raise _damaged("its schedules aren't a set of settings")
+        if rule is None:
+            merged.pop("schedules", None)
+        else:
+            dropped += sorted(set(rule) - set(SCHEDULES))
+            merged["schedules"] = _only(rule, SCHEDULES)
+    if "playlists" in held and "playlists" in ADDED:
+        if not isinstance(held["playlists"], list) or not all(isinstance(p, dict) for p in held["playlists"]):
+            raise _damaged("its playlists by time of day aren't a list of playlists")
+        dropped += sorted({k for p in held["playlists"] for k in set(p) - set(PLAYLIST)})
+        merged["playlists"] = [_only(p, PLAYLIST) for p in held["playlists"]]
+        merged.pop("play_now", None)   # ("Play ... now" was for this Matrix's playlists, not the backup's)
 
     notes = cfg.tidy(merged, modules)   # as loading it would: an older Bongo's settings brought up to date
     addon_names = data.get("addons") if isinstance(data.get("addons"), dict) else {}
@@ -454,6 +482,9 @@ def _plan(data: dict, current: dict, modules: dict) -> Plan:
     # overlays, say) is put right on its own page, as with a dashboard save
     emptied = copy.deepcopy(current)
     emptied.update(playlist=[], splash=None, sleep=None, location=None, timezone=None)
+    for key in (*ADDED, "play_now"):   # (only what this restore replaces: a problem this Matrix has with its own stays its own)
+        if key in held and key in ADDED or (key == "play_now" and "playlists" in held and "playlists" in ADDED):
+            emptied.pop(key, None)
     before = set(cfg.validate(emptied, modules))
     problems = [p for p in cfg.validate(merged, modules) if p not in before]
     if problems:

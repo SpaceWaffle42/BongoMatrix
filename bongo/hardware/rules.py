@@ -153,7 +153,6 @@ def gpio_refusal(pin, rules: GpioRules) -> Optional[str]:
 
 # --- I2C addresses ------------------------------------------------------------------------------------------------------------
 HAT_CLOCK = 0x68
-I2C_REFUSED = tuple(range(0x00, 0x08)) + tuple(range(0x78, 0x80)) + (HAT_CLOCK,)
 EEPROM_RANGE = range(0x50, 0x58)
 POWER_RANGES = (range(0x36, 0x37), range(0x6A, 0x6C))   # battery gauge; chargers (not 0x40-0x4F: that holds common sensors)
 EEPROM_WARNING = "It can overwrite the data stored on this chip."

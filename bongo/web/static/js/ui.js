@@ -102,6 +102,8 @@ export function shortDate(when) {
 }
 
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** Is a drag carrying files (not dragged text or links)? */
+export const draggingFiles = (ev) => [...(ev.dataTransfer?.types || [])].includes('Files');
 
 export const store = {
   get(k, d) { try { const v = localStorage.getItem(`bongo.${k}`); return v == null ? d : JSON.parse(v); } catch { return d; } },

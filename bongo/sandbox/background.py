@@ -133,7 +133,6 @@ class Runner(threading.Thread):
         self.nudged = threading.Event()   # something for it now: one of its pages did something (``nudge``)
         self.gone = _Gone(self.nudged)
         self.fails = 0
-        self.ticks = 0
         self.refused: list = []
         self.child = None             # the module's process, as last asked
         self.heard = None             # (that process, its generation) when its task was last told of its pages
@@ -293,7 +292,6 @@ class Runner(threading.Thread):
         if paged:
             self.heard = (child, child.generation)
         if op == "tick":
-            self.ticks += 1
             self.refused = []
         if self.gone.is_set():
             return None

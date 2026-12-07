@@ -12,6 +12,7 @@ import time
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from bongo.colours import rgb
 from bongo.module import Module, Style
 from bongo.scroll import Scrolls
 
@@ -150,8 +151,7 @@ class Base(Scrolls, Style):
                 d.line([x + i, y + i, x + i, y + 4 - i], fill=colour)
 
     def hex(self, name):
-        v = self.settings[name].lstrip("#")
-        return tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+        return rgb(self.settings[name])
 
     def artist_colour(self, art, track):
         """The artist line and progress bar: the cover's liveliest colour (the default), or your own."""
