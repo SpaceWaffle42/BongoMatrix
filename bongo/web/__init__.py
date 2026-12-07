@@ -46,19 +46,47 @@ YEAR = 365 * 86400
 
 
 class LogBuffer(logging.Handler):
-    """Keeps the last few hundred log records for the Logs page."""
+    """Keeps the last few hundred log records for the Logs page. What imported modules print or log themselves
+    (bongo/sandbox/modlog.py, ``module_output``) is kept apart: each module's newest ``each`` lines, and ``output`` lines
+    for all of them together, the module with the most giving way first. So a chatty module can't push the Matrix's
+    own lines out, nor another module's few (its one useful error). ``all`` is everything, oldest first. A line about
+    an imported module has its id as its ``source`` and in ``module``."""
 
-    def __init__(self, size=500):
+    def __init__(self, size=500, output=300, each=100):
         super().__init__(level=logging.DEBUG)
         self.records: collections.deque = collections.deque(maxlen=size)
+        self.most_output, self.each = output, each
+        self.by_module: dict[str, collections.deque] = {}
+        self.lock_rows = threading.Lock()
 
     def emit(self, record):
-        self.records.append({
+        from bongo.sandbox.modlog import module_of
+        row = {
             "t": record.created, "level": record.levelname, "source": record.name.rsplit(".", 1)[-1],
             "message": re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", record.getMessage()),   # no terminal colour codes
             "trace": record.exc_text or (self.formatter.formatException(record.exc_info) if record.exc_info and self.formatter else
                      (logging.Formatter().formatException(record.exc_info) if record.exc_info else "")),   # (exc_text: secrets blanked, standins)
-        })
+        }
+        module = module_of(record.name)
+        if module:
+            row["source"] = row["module"] = module
+        if not (module and getattr(record, "module_output", False)):
+            self.records.append(row)
+            return
+        with self.lock_rows:
+            self.by_module.setdefault(module, collections.deque(maxlen=self.each)).append(row)
+            while sum(len(d) for d in self.by_module.values()) > self.most_output:
+                biggest = max(self.by_module, key=lambda k: len(self.by_module[k]))
+                self.by_module[biggest].popleft()
+
+    @property
+    def output(self) -> list:
+        """Every module's own lines kept, oldest first."""
+        with self.lock_rows:
+            return sorted((r for d in self.by_module.values() for r in d), key=lambda r: r["t"])
+
+    def all(self) -> list:
+        return sorted([*self.records, *self.output], key=lambda r: r["t"])
 
 
 PANEL_PINS = ("hardware_mapping", "rows", "parallel")   # the panel keys that decide which GPIO pins the panel takes
@@ -1655,15 +1683,18 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if info is None or not abilities.has_card(info.get("abilities")):
                 abort(404, "that module has no settings of its own")
             try:
-                abilities.STORE.change(module_id, info["abilities"], sent, load().get("panel"))
+                changed = abilities.STORE.change(module_id, info["abilities"], sent, load().get("panel"))
             except abilities.Problem as error:
                 return jsonify(error=str(error)), 422
             addons.apply_home(module_id, info)   # the gate goes by the address as it is now (none: nothing allowed)
         hardware_changed()   # (a pin or an address given or cleared: the helper looks now, not in 5 seconds)
         preview_style.cache_clear()
-        # (never what was typed: a password may be among it)
-        logging.getLogger("bongo.addons").info("module %s: its settings were saved by %s", module_id,
-                                               (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"))
+        # (never what was typed, nor which secret: only the names of the other fields that changed)
+        from bongo.sandbox.modlog import logger
+        what = ", ".join(changed["names"])[:200] + (" and " if changed["names"] and changed["secrets"] else "") + (
+            f"{changed['secrets']} secret{'' if changed['secrets'] == 1 else 's'}" if changed["secrets"] else "")
+        logger(module_id).info("module %s: its settings were saved by %s (%s)", module_id,
+                               (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"), f"changed: {what}" if what else "nothing changed")
         return jsonify(module_card(module_id))
 
     @app.delete("/api/addons/<module_id>")
@@ -2037,13 +2068,13 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     @app.get("/api/logs")
     def get_logs():
         since = number(request.args.get("since", 0), 0, 1e12, "since")
-        return jsonify([r for r in logs.records if r["t"] > since])
+        return jsonify([r for r in logs.all() if r["t"] > since])
 
     @app.get("/api/logs/download")
     def download_logs():
         """Logs > Download logs: one text file, what's kept on the card and this start's log (bongo/events.py)."""
         name = load().get("name") or "Bongo Matrix"
-        text = events.download(Path(config_path).parent, list(logs.records), name=name)
+        text = events.download(Path(config_path).parent, logs.all(), name=name)
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "matrix"
         return Response(text, mimetype="text/plain", headers={
             "Content-Disposition": f'attachment; filename="{slug}-logs-{dt.date.today().isoformat()}.txt"'})

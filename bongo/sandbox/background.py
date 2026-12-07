@@ -29,9 +29,9 @@ import time
 from zoneinfo import ZoneInfo
 
 from bongo import pages
-from bongo.sandbox import remote
+from bongo.sandbox import modlog, remote
 
-log = logging.getLogger("bongo.modules")
+log = logging.getLogger("bongo.modules")   # (each module's own lines: modlog.logger, under its id)
 
 TICK_WAIT = 5.0                       # s for one tick (the first one starts the task too)
 BACKOFF = (5, 30, 300, 300, 1800)     # s before trying again after 1, 2, 3... failures in a row
@@ -139,6 +139,8 @@ class Runner(threading.Thread):
         self.presses = collections.deque(maxlen=16)   # its buttons' presses while none of its screens was on the panel
         self.page_took = 0.0          # s its last page call took (``_give_way``)
         self.page_each = 0.0          # ...and about how long its hooks take for each event
+        self.log = modlog.logger(module_id)
+        self.started = None           # (its process, generation) whose task was last said to have started
 
     def nudge(self) -> None:
         """One of its pages has done something: it is handed over now, not at the next tick."""
@@ -173,7 +175,7 @@ class Runner(threading.Thread):
                     gap = max(PAGE_GAP_ON_PANEL, 3 * self.page_took) if self._on_panel() else PAGE_GAP
                     self.gone.wait(gap)
                 if self.fails and not self.gone.is_set():
-                    log.info("module %s: its background task is running again", self.module_id)
+                    self.log.info("module %s: its background task is running again", self.module_id)
                     self.fails = 0
             except remote.Busy:               # one of its screens has its process just now: next time
                 if ticking:
@@ -190,7 +192,7 @@ class Runner(threading.Thread):
                 if self.fails == 1:           # said once; "running again" when it is
                     # (a process that hung or died has been said, as a warning, where it was stopped: remote.Child)
                     ended = isinstance(error, remote.ChildError) and self.child is not None and not self.child.alive()
-                    log.log(logging.INFO if ended else logging.WARNING,
+                    self.log.log(logging.INFO if ended else logging.WARNING,
                             "module %s: its background task stopped (%s); it will be tried again, less and less often",
                             self.module_id, why[:300], exc_info=None if isinstance(error, remote.ChildError) else error)
                 STORE.say(self.module_id, f"Not running: {why}", ok=False, by="matrix")
@@ -293,6 +295,11 @@ class Runner(threading.Thread):
             self.heard = (child, child.generation)
         if op == "tick":
             self.refused = []
+            process = (child, getattr(child, "generation", None))
+            if process != self.started:       # its first tick in this process: the task has started (said once; after
+                if not self.fails:            # a fault, "running again" says it instead)
+                    self.log.info("module %s: its background task started", self.module_id)
+                self.started = process
         if self.gone.is_set():
             return None
         said = header.get("status")

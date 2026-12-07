@@ -16,16 +16,23 @@ import ipaddress
 import logging
 import os
 import socket
+import re
 import struct
 import threading
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+from bongo.sandbox import modlog
+
+log = logging.getLogger(__name__)   # (the gate's own lines; a module's: modlog.logger, under its id)
 
 MOST_HEAD = 16 * 1024
 MOST_AT_ONCE = 16           # connections per module (per child's user), counted as they arrive
 MOST_ALL = 128              # connections for all modules together
 TIMEOUT = 15                # s to say who it is and what it wants, and for any reply
+SAY_EVERY = 600             # s: a site refused, or one that can't be reached, is said at most this often for each module
+SAY_MOST = 10               # ...and at most this many such lines for each module every SAY_EVERY s, whatever the sites
+#                             (a module may try any number of names under a "*." site); the rest counted and said once
+MOST_UNREACHED = 256        # (module, site) pairs remembered as unreachable, to say "reached ... again"
 TUNNELS = [ipaddress.ip_network(n) for n in ("::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")]
 
 
@@ -180,6 +187,9 @@ class Gate:
         self.check_public = True                    # (the tests turn this off to use a local web server)
         self.homes: dict[str, dict] = {}            # id -> {"host", "port", "pin", "tries", "open", "said"}: its one
         self.check_home = True                      # home-network address (...and this off, a local test server)
+        self.said = modlog.Every(SAY_EVERY)         # (module, what, host) -> when it was last said in the Logs
+        self.unreached: set = set()                 # (module, host): couldn't be reached when last tried (and was said)
+        self.allowance = modlog.Allowance(SAY_MOST, SAY_EVERY)   # each module's share of those lines
 
     def allow(self, module_id: str, sites: list[str], uid: int | None) -> None:
         with self.lock:
@@ -264,13 +274,54 @@ class Gate:
         except OSError:
             pass
 
-    def _blocked(self, module_id: str, host: str):
+    def _blocked(self, module_id: str, host: str, why: str | None = None):
+        """A site it wasn't let through to: kept for its card (the last 10), and in the Logs at most every
+        ``SAY_EVERY`` seconds for each site. The site's name only: never a path or a query (they aren't read)."""
         with self.lock:
             seen = self.blocked.setdefault(module_id, [])
             if host not in seen:
-                log.warning("module %s tried to reach %s, which isn't in its list of sites", module_id, host)
                 seen.append(host)
                 del seen[:-10]
+        host = site_name(host)
+        due, quiet = self.said.due((module_id, "refused", host))
+        if due and self._allowed(module_id):
+            if why is None:
+                modlog.logger(module_id).warning("module %s tried to reach %s, which isn't in its list of sites%s",
+                                                 module_id, host, modlog.again(quiet))
+            else:
+                modlog.logger(module_id).warning("module %s wasn't let through to %s: %s%s", module_id, host,
+                                                 site_words(why), modlog.again(quiet))
+
+    def _unreached(self, module_id: str, host: str, error) -> None:
+        """A listed site it couldn't reach (no network, a name that can't be found, no answer): in the Logs at most every
+        ``SAY_EVERY`` seconds for each site, and once when it is reached again."""
+        host = site_name(host)
+        due, quiet = self.said.due((module_id, "unreached", host))
+        if due and self._allowed(module_id):
+            with self.lock:
+                if len(self.unreached) >= MOST_UNREACHED:
+                    self.unreached.pop()                 # (an old one: at worst its "reached again" isn't said)
+                self.unreached.add((module_id, host))
+            modlog.logger(module_id).warning("module %s couldn't reach %s: %s%s", module_id, host,
+                                             site_words(getattr(error, "strerror", None) or error), modlog.again(quiet))
+
+    def _allowed(self, module_id: str) -> bool:
+        """The module's share of the gate's lines (``SAY_MOST`` every ``SAY_EVERY`` s): when it is used up, nothing more
+        until the next ten minutes, which start with one line saying how many were left out."""
+        allowed, left_out = self.allowance.take(module_id)
+        if left_out:
+            modlog.logger(module_id).warning("... %d more line%s about the sites module %s tried were left out (in %d minutes)",
+                                             left_out, "" if left_out == 1 else "s", module_id, SAY_EVERY // 60)
+        return allowed
+
+    def _reached(self, module_id: str, host: str) -> None:
+        host = site_name(host)
+        with self.lock:
+            if (module_id, host) not in self.unreached:
+                return
+            self.unreached.discard((module_id, host))
+        self.said.forget((module_id, "unreached", host))
+        modlog.logger(module_id).info("module %s reached %s again", module_id, host)
 
     @staticmethod
     def _recv(client, n, deadline):
@@ -401,10 +452,12 @@ class Gate:
         try:
             out = connect(host, port, check_public=self.check_public)
         except PermissionError as error:
-            self._blocked(module_id, host)
+            self._blocked(module_id, host, str(error))
             return self._refuse(client, "403 Forbidden", str(error))
         except OSError as error:
+            self._unreached(module_id, host, error)
             return self._refuse(client, "502 Bad Gateway", f"couldn't reach {host}: {error}")
+        self._reached(module_id, host)
         with out:
             if send is None:
                 client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -464,7 +517,7 @@ class Gate:
             with self.lock:
                 new, home["said"] = home["said"] != why, why
             if new:
-                log.warning("module %s wasn't let through to its home-network address: %s", module_id, why)
+                modlog.logger(module_id).warning("module %s wasn't let through to its home-network address: %s", module_id, why)
             return self._refuse(client, HOME_FAILS["not_found" if why.startswith("couldn't find") else "not_allowed"], why)
         out = error = None
         for address in addresses:                        # the addresses that were checked, nothing looked up again
@@ -487,10 +540,13 @@ class Gate:
             else:
                 kind, why = "no_answer", f"couldn't reach {host}: {error.strerror or error}"
             with self.lock:
-                home["said"] = why
+                new, home["said"] = home["said"] != why, why
+            if new:                                      # (said when it changes, not at every try)
+                modlog.logger(module_id).warning("module %s couldn't reach its home-network address: %s", module_id, why)
             return self._refuse(client, HOME_FAILS[kind], why)
         if address != pinned:
-            log.info("module %s: its home-network address %s is %s%s", module_id, host, address, f" (was {pinned})" if pinned else "")
+            modlog.logger(module_id).info("module %s: its home-network address %s is %s%s", module_id, host, address,
+                                          f" (was {pinned})" if pinned else "")
         with out:
             with self.lock:
                 current = self.homes.get(module_id) is home          # (not changed in Settings while it was connecting)
@@ -517,6 +573,20 @@ class Gate:
             finally:
                 with self.lock:
                     home["open"].discard(out)
+
+
+def site_name(host) -> str:
+    """A site's name as it may be logged: letters, digits and . - : [ ] only (what a module put in a Host header or a
+    secure connection's name could hold anything: a sign-in before an @, a path, a query), at most 100 characters."""
+    name = str(host).rsplit("@", 1)[-1]                     # (never what comes before an @: a user name, a token)
+    name = re.split(r"[/?#\s]", name, maxsplit=1)[0]
+    return re.sub(r"[^A-Za-z0-9.:\[\]_-]", "", name)[:100] or "(no name)"
+
+
+def site_words(why) -> str:
+    """Why a site couldn't be reached, fit for the log: one short line, with no web address in it."""
+    text = re.sub(r"\b[a-z][a-z0-9+.-]*://\S+", "(an address)", " ".join(str(why).split()))
+    return text[:200]
 
 
 def server_name(hello: bytes) -> str | None:

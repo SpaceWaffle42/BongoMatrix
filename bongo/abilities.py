@@ -694,6 +694,8 @@ class Store:
         self._kept = None             # what the file holds, once read
         self._at = None               # (path, mtime...) it was read at
         self.statuses: dict[str, dict] = {}
+        from bongo.sandbox.modlog import Statuses
+        self.logged = Statuses()      # what each status line was when it was last said in the Logs
 
     @staticmethod
     def file() -> Path:
@@ -799,10 +801,12 @@ class Store:
             if kept != self._load():
                 self._save(kept)
 
-    def change(self, module_id: str, abilities: dict, sent: dict, panel: dict | None = None) -> None:
+    def change(self, module_id: str, abilities: dict, sent: dict, panel: dict | None = None) -> dict:
         """Save what the dashboard sent ({name: value}). A field left out stays as it is; a secret sent as ""
         or null is cleared. Raises ``Problem`` (nothing saved) if any value isn't right. ``panel``: the config's
-        "panel" section, which the pins given to its hardware are checked against (``hardware_problem``)."""
+        "panel" section, which the pins given to its hardware are checked against (``hardware_problem``).
+        Returns what changed, for the Logs: {"names": the fields whose value changed (never a secret's name, never a
+        value), "secrets": how many secrets were saved or cleared}."""
         from bongo import private
         if not isinstance(sent, dict):
             raise Problem("send the settings as an object")
@@ -852,11 +856,13 @@ class Store:
             kept = dict(self._load())
             kept[module_id] = new
             self._save(kept)
+            changed = sum(1 for name, value in secrets.items() if value is not None or private.saved(module_id, name))
             for name, value in secrets.items():   # (each checked above: nothing is half saved)
                 if value is None:
                     private.forget(module_id, name)
                 else:
                     private.keep(module_id, name, value)
+        return {"names": [name for name in new if name in sent and new[name] != old.get(name)], "secrets": changed}
 
     # -- the pins and addresses given to modules' hardware: each to one module only ---------------------------
     def assignments(self, but: str | None = None) -> list[dict]:
@@ -957,6 +963,18 @@ class Store:
                 self.statuses[module_id] = {"text": text, "ok": bool(ok), "by": by, "at": time.time()}
             else:
                 self.statuses.pop(module_id, None)
+        # In the Logs when it changes (bongo/sandbox/modlog.py: not at every tick, the numbers in it aside). The Matrix's
+        # own words ("Not running: ...") are logged where they are said (bongo/sandbox/background.py).
+        if not text:
+            self.logged.forget(module_id)
+        elif by == "module" and self.logged.changed(module_id, text, bool(ok)):
+            from bongo.sandbox.modlog import STATUS_WINDOW, logger
+            allowed, left_out = self.logged.allowed(module_id)   # (one flapping every tick: a few lines, then quiet)
+            if left_out:
+                logger(module_id).info("... %d more status change%s of module %s not logged (in %d minutes)", left_out,
+                                       "" if left_out == 1 else "s", module_id, STATUS_WINDOW // 60)
+            if allowed:
+                logger(module_id).info("module %s says: %s" if ok else "module %s says there is a problem: %s", module_id, text)
 
     def status(self, module_id: str) -> dict | None:
         with self.lock:

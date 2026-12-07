@@ -22,10 +22,10 @@ from PIL import Image
 
 from bongo import standins  # noqa: F401  (on import: no log line carries a secret, whatever a module prints)
 from bongo.module import Module, Style
-from bongo.sandbox import jail, wire
-from bongo.sandbox.host import WITHHELD
+from bongo.sandbox import jail, modlog, wire
+from bongo.sandbox.host import MARK, WITHHELD
 
-log = logging.getLogger("bongo.modules")
+log = logging.getLogger("bongo.modules")   # (lines about no one module; each module's own: modlog.logger, its id as source)
 
 START_WAIT = 20.0     # s for a child to start and load its module
 CREATE_WAIT = 10.0    # s for a screen's setup
@@ -89,7 +89,8 @@ class _Writer:
         pass
 
 
-MOST_LINES = 20       # lines of a module's output logged per 10 s (the rest is skipped)
+MOST_LINES = modlog.MOST_LINES   # lines of a module's own output logged a minute (the rest is skipped and counted)
+SAY_EVERY = 60.0      # s: a screen of it that keeps failing (to start or to draw) is said at most this often
 MOST_NOTE = 400       # characters of a note under one of its settings (Module.notes) that the dashboard shows
 MOST_MEMORY = 300 << 20
 MOST_DISK = 100 << 20   # bytes a module may keep in its data folder: over that it's stopped and the folder emptied
@@ -123,6 +124,9 @@ class Child:
         self.frame_at = None           # when a screen of it last drew a frame for the panel (its page calls give way meanwhile)
         self.frame_every = None        # ...and about how often it does (s), and the screens waiting to draw one just now:
         self.framing: set = set()      # a page call waits for the frame due next (bongo/sandbox/background.py)
+        self.log = modlog.logger(spec["id"])     # its lines in the Logs, under its id
+        self.output = modlog.Output(spec["id"])  # what it prints and logs (at most modlog.MOST_LINES a minute)
+        self.said = modlog.Every(SAY_EVERY)      # a screen's failure, at most once a minute for each look
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -164,36 +168,57 @@ class Child:
             raise ChildError(why)
         self.enforced = bool(header.get("enforced"))
         self.described = header.get("module")
+        self.log.info("module %s: its process started", self.spec["id"])
 
     def _log(self, proc):
-        """What the module prints, a line at a time (long lines cut, and not too many)."""
-        fd, buf, window, count, skipping = proc.stderr.fileno(), b"", time.monotonic(), 0, False
-        while True:
+        """What the module prints and logs, a line at a time, into the Logs under its id (bongo/sandbox/modlog.py: at
+        most modlog.MOST_LINES a minute, each cut short, its secrets blanked out). A ``logging`` record or an uncaught
+        exception comes as one line of JSON after host.MARK, with its level and traceback."""
+        fd, buf, skipping = proc.stderr.fileno(), b"", False
+        if getattr(self, "output", None) is None:
+            self.output = modlog.Output(self.spec["id"])
+        try:
+            while True:
+                try:
+                    part = os.read(fd, 4096)
+                except OSError:
+                    return
+                if not part:
+                    return
+                buf += part
+                lines = buf.split(b"\n")
+                buf = lines.pop()
+                if skipping:                          # the rest of a line already cut: dropped up to its end
+                    if lines:
+                        lines, skipping = lines[1:], False
+                    else:
+                        buf = b""
+                if len(buf) > 8192:                   # a line with no end: its start (secrets hidden before it is cut)
+                    lines.append(buf)
+                    buf, skipping = b"", True
+                for line in lines:
+                    self._said_line(line.decode("utf-8", "replace"))
+        finally:
+            self.output.flush()
+
+    def _said_line(self, line: str) -> None:
+        if not line.strip() or not self.output.take():   # (over its allowance: counted, never read any further)
+            return
+        if line.startswith(MARK):
+            import json
             try:
-                part = os.read(fd, 4096)
-            except OSError:
+                said = json.loads(line[len(MARK):])
+                level, name, words, trace = (modlog.level_of(said.get("lv")), str(said.get("n") or ""),
+                                             str(said.get("m", "")), str(said.get("tr") or ""))
+            except (ValueError, AttributeError, TypeError, RecursionError):
+                self.output.write(logging.INFO, line)
                 return
-            if not part:
-                return
-            buf += part
-            lines = buf.split(b"\n")
-            buf = lines.pop()
-            if skipping:                          # the rest of a line already cut: dropped up to its end
-                if lines:
-                    lines, skipping = lines[1:], False
-                else:
-                    buf = b""
-            if len(buf) > 8192:                   # a line with no end: its start (secrets hidden before it is cut)
-                lines.append(buf)
-                buf, skipping = b"", True
-            for line in lines:
-                if time.monotonic() - window > 10:
-                    window, count = time.monotonic(), 0
-                count += 1
-                if count <= MOST_LINES:
-                    log.info("[%s] %s", self.spec["id"], self._said(line.decode("utf-8", "replace").rstrip())[:500])
-                elif count == MOST_LINES + 1:
-                    log.info("[%s] (more output skipped)", self.spec["id"])
+            own = f"bongo_ext_{self.spec.get('module_id', self.spec['id'])}"
+            name = "" if name in ("", "root", own) else name.removeprefix(own + ".")
+            name = "".join(c for c in name if c.isprintable())[:60]
+            self.output.write(level, f"{name}: {words}" if name else words, trace)
+        else:
+            self.output.write(logging.INFO, line)
 
     def _exchange(self, msg, wait, most_body=wire.MOST_BODY):
         self.reader.deadline = time.monotonic() + wait
@@ -207,7 +232,7 @@ class Child:
                 raise ValueError("an answer out of turn")
             return header, body
         except (TimeoutError, wire.WireError, OSError, ValueError) as error:
-            self._crashed(f"{error}")
+            self._crashed(f"{error}", wait=not isinstance(error, TimeoutError))
             raise ChildError(str(error)) from None
 
     def _said(self, text) -> str:
@@ -215,12 +240,43 @@ class Child:
         from bongo import private
         return private.hide(self.spec.get("module_id", self.spec["id"]), text)
 
-    def _crashed(self, why: str):
-        why = self._said(why)
+    def _crashed(self, why: str, wait: bool = True):
+        why = self._said(why) + self._ended(wait)
         self.error = why
         self.crashes = [t for t in self.crashes if time.monotonic() - t < REST] + [time.monotonic()]
-        log.warning("module %s stopped: %s", self.spec["id"], why)
+        self.log.warning("module %s stopped: %s", self.spec["id"], why)
+        rested = getattr(self, "rest_said", None)    # (the memory and disk watcher count crashes too: >=, said once a rest)
+        if len(self.crashes) >= CRASHES and (rested is None or time.monotonic() - rested >= REST):
+            self.rest_said = time.monotonic()
+            self.log.warning("module %s: stopped %d times in %d minutes: not started again for %d minutes",
+                             self.spec["id"], CRASHES, REST // 60, REST // 60)
         self.stop()
+
+    def _ended(self, wait: bool = True) -> str:
+        """How its process ended, if it has ("; its process exited with code 3"), for a crash. Nothing for one still
+        running (a hang: it is stopped next, and never waited for)."""
+        proc = self.proc
+        if proc is None:
+            return ""
+        try:
+            code = proc.wait(0.3) if wait else proc.poll()   # (it closed its end as it went: a moment to be sure)
+        except Exception:  # noqa: BLE001 - still running
+            return ""
+        if code is None:
+            return ""
+        if code < 0:
+            import signal
+            try:
+                name = signal.Signals(-code).name
+            except ValueError:
+                name = f"signal {-code}"
+            return f"; its process was ended by {name}" + (" (out of memory?)" if name == "SIGKILL" else "")
+        return f"; its process exited with code {code}"
+
+    def ended(self, why: str) -> None:
+        """Its process is being stopped from outside (switched off, removed, a new version): said once, if it was running."""
+        if self.alive():
+            self.log.info("module %s: its process stopped (%s)", self.spec["id"], why)
 
     def call(self, msg: dict, wait: float, body: bool = False, most_body: int = wire.MOST_BODY, lock_wait: float | None = None):
         if not self.lock.acquire(timeout=wait + 1 if lock_wait is None else lock_wait):
@@ -302,7 +358,7 @@ def _watch(c: Child):
                 if not w.kept and time.monotonic() - w.used > idle and w.lock.acquire(blocking=False):
                     try:                             # (never while a screen is asking it something)
                         if time.monotonic() - w.used > idle:
-                            log.info("module %s: not used for a while, stopped until it's next needed", w.spec["id"])
+                            w.log.info("module %s: not used for a while, stopped until it's next needed", w.spec["id"])
                             w.stop()
                     finally:
                         w.lock.release()
@@ -310,7 +366,7 @@ def _watch(c: Child):
                 kept = jail.disk_of(w.spec["data"], MOST_DISK)
                 if kept > MOST_DISK:
                     w.error = f"kept too much on the SD card (over {MOST_DISK >> 20} MB, or more than {jail.MOST_ENTRIES} files): its data folder was emptied"
-                    log.warning("module %s stopped: %s", w.spec["id"], w.error)
+                    w.log.warning("module %s stopped: %s", w.spec["id"], w.error)
                     w.crashes.append(time.monotonic())
                     with w.lock:
                         w.stop()
@@ -319,7 +375,7 @@ def _watch(c: Child):
                 used = jail.memory_of(w.spec["uid"])
                 if used > MOST_MEMORY:
                     w.error = f"used too much memory ({used >> 20} MB)"
-                    log.warning("module %s stopped: %s", w.spec["id"], w.error)
+                    w.log.warning("module %s stopped: %s", w.spec["id"], w.error)
                     w.crashes.append(time.monotonic())
                     proc = w.proc
                     if proc is not None:
@@ -351,17 +407,19 @@ def child(spec: dict) -> Child:
             if c is not None:
                 c.retired = True
                 with c.lock:
+                    c.ended("a new version, or what it may use, changed")
                     c.stop()
             c = CHILDREN[spec["id"]] = Child(spec)
         return c
 
 
-def stop(module_id: str):
+def stop(module_id: str, why: str = "switched off, removed, updated or the Matrix stopping"):
     with _children_lock:
         c = CHILDREN.pop(module_id, None)
     if c:
         c.retired = True
         with c.lock:
+            c.ended(why)
             c.stop()
 
 
@@ -376,6 +434,7 @@ def renew(module_id: str) -> None:
     background.goodbye(module_id)             # (nothing if it isn't running: it never starts a process)
     with c.lock:                              # (under its lock: one being started just now, with what was given before
         if c.alive():                         # the switch, is waited for and ended too, never left as it was)
+            c.ended("started again for the hardware switch")
             c.stop()
 
 
@@ -425,8 +484,17 @@ class RemoteStyle(Style):
         except ChildError as error:
             if WITHHELD in str(error):
                 self.private = True     # (its process withheld why: a private look, or a pop-up's)
-            log.warning("module %s, %s: couldn't start: %s", self.spec["id"], self.style_name, self._why(error))
+            self._say_failed("couldn't start: %s", error)
             self.finished = self.failed = True
+
+    def _say_failed(self, words: str, error) -> None:
+        """A screen of it that failed, in the Logs at most once a minute for each look (a broken one in a playlist
+        would otherwise say it every time round)."""
+        said = getattr(self.child, "said", None)
+        due, quiet = said.due(self.style_name) if said is not None else (True, 0)
+        if due:
+            modlog.logger(self.spec["id"]).warning("module %s, %s: " + words + "%s", self.spec["id"], self.style_name, self._why(error),
+                                   modlog.again(quiet))
 
     def _why(self, error) -> str:
         """What went wrong, fit for the log: for a private look (Style.private) only that it did."""
@@ -453,7 +521,7 @@ class RemoteStyle(Style):
         try:
             self.child.call({"op": "press", "h": self.handle, "name": name}, FRAME_WAIT, lock_wait=FRAME_LOCK_WAIT)
         except ChildError as error:
-            log.warning("module %s, %s: the %s button: %s", self.spec["id"], self.style_name, name, self.child._said(error))
+            modlog.logger(self.spec["id"]).warning("module %s, %s: the %s button: %s", self.spec["id"], self.style_name, name, self._why(error))
 
     def act(self, name):
         if self.handle is None or self.generation != self.child.generation:
@@ -461,7 +529,7 @@ class RemoteStyle(Style):
         try:
             self.child.call({"op": "act", "h": self.handle, "name": name}, FRAME_WAIT)
         except ChildError as error:
-            log.warning("module %s, %s: the %s button: %s", self.spec["id"], self.style_name, name, self.child._said(error))
+            modlog.logger(self.spec["id"]).warning("module %s, %s: the %s button: %s", self.spec["id"], self.style_name, name, self._why(error))
 
     def render(self, now):
         if self.handle is not None and (self.generation != self.child.generation or not self.child.alive()):
@@ -501,7 +569,7 @@ class RemoteStyle(Style):
         except ChildError as error:
             if WITHHELD in str(error):
                 self.private = True     # (its own process says it is private: kept so, whatever comes next)
-            log.warning("module %s, %s: %s", self.spec["id"], self.style_name, self._why(error))
+            self._say_failed("%s", error)
             self.handle = None
             self.finished, self.stay, self.failed = True, False, True   # stopped answering: it loses the panel at once
             return self.blank

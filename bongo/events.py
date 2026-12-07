@@ -5,7 +5,8 @@ the last few hundred records), so it's gone after a power cut, which is exactly 
 keeps the little that matters on the card:
 
 - warnings and errors (no more than ``MOST_PER_MINUTE`` a minute, so a fault that repeats can't wear the
-  card), in two files of ``SIZE`` bytes at most (``events.log`` and ``events.log.1``);
+  card), in two files of ``SIZE`` bytes at most (``events.log`` and ``events.log.1``). Never what an imported
+  module prints or logs itself (only the Matrix's own lines about it: bongo/sandbox/modlog.py);
 - one line at every start saying how the last run ended: cleanly, or not (``ended``);
 - the last ``HISTORY`` starts and how each came about (``data/starts.json``), for the dashboard's "Last start"
   (``summary``: Settings > Device and Logs).
@@ -78,6 +79,8 @@ class _Gate(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if record.levelno < logging.WARNING and not record.name.endswith(log.name):
             return False
+        if getattr(record, "module_output", False):   # what an imported module prints or logs: memory only (the Logs
+            return False                               # page), never the card (bongo/sandbox/modlog.py)
         now = self.clock()
         if now - self.window >= 60:
             if self.dropped:   # say what was left out, on the first line let through
@@ -184,7 +187,8 @@ def download(data: Path, records, name: str = "Bongo Matrix", now: dt.datetime |
     out += ["", "== This start (everything since the display started) =="]
     for r in records:
         when = dt.datetime.fromtimestamp(r.get("t", 0)).strftime("%Y-%m-%d %H:%M:%S")
-        out.append(f"{when} {r.get('level', '')} {r.get('source', '')}: {r.get('message', '')}")
-        if r.get("trace"):
-            out.append(str(r["trace"]).rstrip())
+        message = " ".join(str(r.get("message", "")).splitlines())   # (one line each: none can pass for another)
+        out.append(f"{when} {r.get('level', '')} {r.get('source', '')}: {message}")
+        if r.get("trace"):                                              # (a traceback indented under its line)
+            out += ["    | " + line for line in str(r["trace"]).rstrip().splitlines()]
     return "\n".join(out) + "\n"
