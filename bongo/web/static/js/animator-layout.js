@@ -229,33 +229,6 @@
     all.title = 'All colours'; all.setAttribute('aria-label', 'All colours'); all.onclick = () => setTab('colour'); q.append(all);
     $('qused').replaceChildren(); used.slice(0, 8).forEach((c) => swatch(c, $('qused')));
   }
-  function revealPhone(el) {
-    if (!el.closest('#filemenu, #savemenu, #viewsheet, .pop.open')) closeAll();   // another sheet in the way: put it away first
-    const dk = el.closest('.dk'); if (dk) setTab(dk.id.slice(3));
-    if (el.closest('#viewsheet')) sheet('viewsheet', true);
-    if (el.closest('#savemenu')) { $('savemenu').classList.add('open'); sheets(); }
-    if (el.closest('#fmenu') && !$('fmenu').classList.contains('open')) popover($('fmore'), $('fmenu'));
-    else { const pop = el.closest('.pop'); if (pop && !el.closest('#viewsheet') && !pop.classList.contains('open')) popover($(ANCHOR[pop.id]), pop); }
-    if (el.closest('#filemenu')) $('more').open = true;
-    sheets();
-  }
-
-  // open whatever holds a control (a menu, a popover, the drawer; on a phone its tab or sheet), so it can be seen
-  // and used: for tests and the acceptance walk, and for the phone's links ("Change a colour..." in the Draw tab)
-  const ANCHOR = { onionopts: 'onion', traceopts: 'tracebtn', playopts: 'playgear', timepop: 'ftime', fmenu: 'fmore', helppop: 'help', notepop: 'ftotal' };
-  function reveal(id) {
-    const el = typeof id === 'string' ? $(id) : id;
-    if (!el) return false;
-    if (PHONE.matches) { revealPhone(el); return !!el.offsetParent; }
-    if (el.closest('#filemenu')) $('more').open = true;
-    if (el.closest('#savemenu') && getComputedStyle($('savebtn')).display !== 'none') { $('savemenu').classList.add('open'); $('savebtn').setAttribute('aria-expanded', 'true'); }
-    const pop = el.closest('.pop');
-    if (pop && !pop.classList.contains('open')) popover($(ANCHOR[pop.id]), pop);
-    if (el.closest('#layerdrawer')) drawer(true);
-    const pal = el.closest('#used') ? 'used' : el.closest('#swatches') ? 'all' : null;
-    if (pal) document.querySelector(`[data-pal=${pal}]`).click();   // the colour strip shows one of the two at a time
-    return !!el.offsetParent;
-  }
 
   function init() {
     // the Preview: on by default on a wide screen, off on a phone; remembered
@@ -330,5 +303,5 @@
   }
 
   const timeOne = (from) => { $('fms').value = frames[cur].ms; popover(from || $('fr-time'), $('timepop')); };   // Time… with one frame chosen
-  window.AnimatorLayout = { icon, timeOne, init, reveal, played, togglePreview, framesShown, rail, traced, popover, close, help: () => popover($('help'), $('helppop')), phone: () => PHONE.matches };
+  window.AnimatorLayout = { icon, timeOne, init, played, togglePreview, framesShown, rail, traced, popover, close, help: () => popover($('help'), $('helppop')), phone: () => PHONE.matches };
 })();

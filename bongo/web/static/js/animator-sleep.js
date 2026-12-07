@@ -7,13 +7,12 @@
 // Aurora is not here: it is a built-in Animator project (resources/animator/sleep_aurora.json), drawn in layers
 // (Sky, Aurora, Meadow, Stalks), which tools/build_sleep.py renders as sleep_aurora.gif.
 (function () {
-  const { W, H, TAU, Frame, frames, rng, wave, dim, P } = window.AnimatorKit;
+  const { W, H, TAU, Frame, frames, rng, wave, dim, ease, P } = window.AnimatorKit;
   const T = window.PixelTools;
   const { hex, mix } = T;
   const N = 120, MS = 50, LOOP = N * MS;
   // draw(frame, u 0..1, t in ms); the frame after the last is drawn as the first, exactly
   const loop = (draw) => frames(N, MS, (f, i, n) => draw(f, (i % n) / n, (i % n) * MS));
-  const ease = (u) => { u = Math.max(0, Math.min(1, u)); return u * u * (3 - 2 * u); };
   const breath = (u, k = 1, ph = 0) => 0.5 - 0.5 * Math.cos(TAU * (k * u + ph));     // 0 -> 1 -> 0, k times a loop
 
   // -- shared pieces -----------------------------------------------------------------------------

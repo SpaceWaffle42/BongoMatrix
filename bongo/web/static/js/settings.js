@@ -1,6 +1,6 @@
 // Settings: safe area (with a big LED preview), device, splash, sleep, paired devices.
 import { api, get, del, post, put, uploadMedia } from './api.js';
-import { h, icon, toast, fail, clone, same, clamp, humanize, ago, toggle, shortDate } from './ui.js';
+import { h, icon, toast, fail, clone, same, clamp, humanize, ago, toggle, shortDate, draggingFiles } from './ui.js';
 import { FrameLoop } from './led.js';
 import { mediaThumb, mediaTitle, previewButton } from './mediaview.js';
 import { S, onLeave, go, href, saveConfig, moduleById } from './app.js';
@@ -31,7 +31,7 @@ const ZONES = ['top', 'left', 'right', 'full'];
 const ZONE_NAMES = { top: 'Across the top', left: 'Left column', right: 'Right column', full: 'Across the bottom' };
 
 /** The saved layout, made whole: every card exactly once (a card added in an update goes where it is by default). */
-export function layoutOf(saved) {
+function layoutOf(saved) {
   const ids = CARDS.map(([id]) => id), out = { top: [], left: [], right: [], full: [] }, seen = new Set();
   for (const z of ZONES) for (const id of (Array.isArray(saved?.[z]) ? saved[z] : [])) if (ids.includes(id) && !seen.has(id)) { out[z].push(id); seen.add(id); }
   for (const z of ZONES) for (const id of DEFAULT_LAYOUT[z]) if (!seen.has(id)) { out[z].push(id); seen.add(id); }
@@ -323,25 +323,29 @@ const PANEL_MAPPINGS = ['adafruit-hat-pwm', 'adafruit-hat', 'regular', 'regular-
 const panelLine = (o) => Object.entries(o || {}).map(([k, v]) => `${PANEL_RISK[k] || k} ${v}`).join(', ');
 const BOX = 'border:1px solid var(--amber);background:var(--amber-card);padding:12px 14px';
 
+/** After a restart: wait until the display has gone and come back, then reload the page. Gives up once ``el`` has left
+ *  the page (Settings was left: no reload under whatever is being edited on the next page). */
+function reloadWhenBack(el) {
+  const t0 = Date.now();
+  let gone = false;
+  const poll = async () => {
+    if (!el.isConnected) return;
+    try {
+      const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      if (!r.ok) throw new Error(r.status);
+      if (gone || Date.now() - t0 > 8000) { location.reload(); return; }
+    } catch { gone = true; }
+    if (Date.now() - t0 < 180000) setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 2000);
+}
+
 /** After a restart with a new size or mapping: "Keep these panel settings?" for a minute, and a note when the Matrix went back. */
 function panelGuardBar() {
   const bar = h('div', { class: 'stack-s' });
   let state = null, tick = null, left = 0, asked = 0, leaving = false, secsEl = null, fillEl = null;
   const stop = () => { clearInterval(tick); tick = null; };
-  const reload = () => {   // wait until the display has gone and come back, then reload (the same wait as Restart)
-    const t0 = Date.now();
-    let gone = false;
-    const poll = async () => {
-      if (!bar.isConnected) return;   // (Settings was left: no reload under whatever is being edited on the next page)
-      try {
-        const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-        if (!r.ok) throw new Error(r.status);
-        if (gone || Date.now() - t0 > 8000) { location.reload(); return; }
-      } catch { gone = true; }
-      if (Date.now() - t0 < 180000) setTimeout(poll, 3000);
-    };
-    setTimeout(poll, 2000);
-  };
+  const reload = () => reloadWhenBack(bar);   // (the same wait as Restart)
   const byHand = () => h('p', { class: 'small flush warn', role: 'status' }, 'The earlier panel settings are saved, but this Matrix can\'t restart its display by itself. Restart it by hand (for example, in Docker: sudo docker compose restart matrix). Until then the panel still runs the settings that were tried.');
   const act = async (url, busy, then) => {
     busy.forEach((b) => { b.disabled = true; });
@@ -490,18 +494,7 @@ function advancedPanelBox() {
   };
   const restartThenReload = async () => {
     await post('/api/restart', { what: 'display' });
-    const t0 = Date.now();
-    let gone = false;
-    const poll = async () => {
-      if (!details.isConnected) return;   // (Settings was left: no reload under whatever is being edited on the next page)
-      try {
-        const r = await fetch('/api/pair/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-        if (!r.ok) throw new Error(r.status);
-        if (gone || Date.now() - t0 > 8000) { location.reload(); return; }
-      } catch { gone = true; }
-      if (Date.now() - t0 < 180000) setTimeout(poll, 3000);
-    };
-    setTimeout(poll, 2000);
+    reloadWhenBack(details);
   };
   const commit = async (want, restart) => {
     const was = S.config.panel || {};
@@ -1703,10 +1696,9 @@ function mediaCard() {
     h('div', null, h('h2', { class: 'h2' }, 'Media library'), h('p', { class: 'muted small flush' }, 'Your uploaded images and videos. Preview one to see it as the panel draws it, or show it on the Matrix. Tick several to delete them together.')),
     drop, file, queueList, clear, queueSays, bar, list, usage);
   // files dragged anywhere onto the card are taken (dragged text or links are left alone)
-  const carriesFiles = (ev) => [...(ev.dataTransfer?.types || [])].includes('Files');
-  card.addEventListener('dragenter', (ev) => { if (!carriesFiles(ev)) return; ev.preventDefault(); drop.classList.add('over'); });
-  card.addEventListener('dragover', (ev) => { if (!carriesFiles(ev)) return; ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; drop.classList.add('over'); });
+  card.addEventListener('dragenter', (ev) => { if (!draggingFiles(ev)) return; ev.preventDefault(); drop.classList.add('over'); });
+  card.addEventListener('dragover', (ev) => { if (!draggingFiles(ev)) return; ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; drop.classList.add('over'); });
   card.addEventListener('dragleave', (ev) => { if (!card.contains(ev.relatedTarget)) drop.classList.remove('over'); });
-  card.addEventListener('drop', (ev) => { if (!carriesFiles(ev)) return; ev.preventDefault(); drop.classList.remove('over'); enqueue(ev.dataTransfer.files); });
+  card.addEventListener('drop', (ev) => { if (!draggingFiles(ev)) return; ev.preventDefault(); drop.classList.remove('over'); enqueue(ev.dataTransfer.files); });
   return card;
 }

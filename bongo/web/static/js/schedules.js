@@ -6,7 +6,8 @@
 import { get, post } from './api.js';
 import { h, icon, toast, fail, toggle, clone } from './ui.js';
 import { S, bus, onLeave, go, href, saveConfig, draftChanged } from './app.js';
-import { DAYS, DAY_SHORT, DAY_LONG, MAIN, MOST_PLAYLISTS, MOST_NAME, mins, covers, entryPlays, inPlaylist as ticked, scheduled, overlaps,
+import { mins } from './times.js';
+import { DAYS, DAY_SHORT, DAY_LONG, MAIN, MOST_PLAYLISTS, MOST_NAME, covers, entryPlays, inPlaylist as ticked, scheduled, overlaps,
   daysWords, shortDays, weekdayOf } from './schedulerules.js';
 
 export { shortDays, daysWords };
@@ -19,7 +20,7 @@ export const playlistsOn = () => switches().playlists === true;
 export const daysOn = () => switches().days === true;
 export const lists = () => (Array.isArray(S.config?.playlists) ? S.config.playlists : []);
 export const colourOf = (id) => (id === MAIN ? MAIN_COLOUR : COLOURS[Math.max(0, lists().findIndex((p) => p.id === id)) % COLOURS.length]);
-export const nameOf = (id) => (id === MAIN ? 'Main' : lists().find((p) => p.id === id)?.name || 'Main');
+const nameOf = (id) => (id === MAIN ? 'Main' : lists().find((p) => p.id === id)?.name || 'Main');
 const allDay = (p) => p.from === p.to;   // (From the same as Until: all day, on its days)
 const whenWords = (p) => `${daysWords(p.days)} · ${allDay(p) ? 'all day' : `${p.from}–${p.to}`}`;
 /** The playlists there are (Main and the saved ones). */
@@ -40,7 +41,7 @@ export function playsNow(e) { const { day, m } = matrixNow(); return entryPlays(
 export const daysTag = (e) => (daysOn() ? shortDays(e.days) : '');
 
 // -- Mon..Sun chips, as an Announcement's "Only on these days" ------------------------------------------------
-export function dayChips(days, put, label = 'On these days') {
+function dayChips(days, put, label = 'On these days') {
   const set = new Set(days || []);
   const wrap = h('div', { class: 'day-chips', role: 'group', 'aria-label': label });
   const said = h('span', { class: 'tiny muted' });

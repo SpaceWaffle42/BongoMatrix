@@ -13,7 +13,7 @@ import { MOST_TIMES, mins, valid, joined, sentence, sleepTime, meetsSleep, sugge
 import { panelPreview } from './panelpreview.js';
 
 /** Settings for a style: shared ones (unless the style redefines them) and the style's own. */
-export function schemaFor(mod, style) {
+function schemaFor(mod, style) {
   const limits = { ...(mod?.limits || {}), ...(mod?.styles?.[style]?.limits || {}) };   // a number's lowest and highest
   const lim = (f) => (limits[f.name] ? { ...f, min: limits[f.name][0], max: limits[f.name][1] } : f);
   const own = (mod?.styles?.[style]?.settings || []).map(lim);

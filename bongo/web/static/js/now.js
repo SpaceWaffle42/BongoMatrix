@@ -4,7 +4,7 @@ import { h, icon, toast, fail, same, humanize, dur, mmss, reducedMotion, segment
 import { FrameLoop } from './led.js';
 import { helpButton, troubleNote, creditLine } from './help.js';
 import { S, bus, onLeave, go, href, moduleById, moduleOff, styleOf, entryName, draftChanged, dirtyCount, applyDraft, discardDraft, normalise, matrixClock, problemOf, problemLine } from './app.js';
-import { playsAt, nextStart, short, spoken, gapWarning, sleepTime, mins, hhmm } from './times.js';
+import { nextStart, short, spoken, gapWarning, sleepTime, mins, hhmm } from './times.js';
 import { nearlyFull } from './storage.js';
 import { playlistPanel, tickFor, outOfSelected, playsNow, daysTag, nowCard, playlistsOn, selected, inPlaylist, matrixNow } from './schedules.js';
 import { dayOk, DAY_SHORT } from './schedulerules.js';

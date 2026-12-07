@@ -16,7 +16,7 @@ const HOW = { first: 'its first start', clean: 'a normal restart', crash: 'the d
   power: 'being switched off without shutting down' };
 
 /** "07:58, after being switched off without shutting down" (with the day when it wasn't today). */
-export function startWords(last) {
+function startWords(last) {
   if (!last) return '';
   const at = new Date(last.at);
   const today = at.toDateString() === new Date().toDateString();

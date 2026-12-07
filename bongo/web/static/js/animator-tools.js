@@ -13,7 +13,6 @@
   const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
 
   // -- brush shapes: the cells a brush of this size covers, centred on (0, 0) ------------------
-  const SHAPES = ['square', 'round', 'diamond', 'plus', 'horizontal', 'vertical', 'slash', 'spray', 'dither'];
   const SHAPE_NAMES = { square: 'Square', round: 'Round', diamond: 'Diamond', plus: 'Plus', horizontal: 'Flat (wide)',
     vertical: 'Flat (tall)', slash: 'Calligraphy', spray: 'Spray', dither: 'Dither' };
   function tip(size, shape, seed = 0) {
@@ -195,19 +194,8 @@
       px[i] = !was && out === hex(...under) ? null : out;   // too faint to show: stays empty
     }
   }
-  // add a soft glow of `colour` around every lit pixel that's brighter than `threshold` (0..255)
-  function glowAll(px, radius = 2, strength = 0.5, threshold = 160) {
-    const lit = []; px.forEach((c, i) => { if (c && Math.max(...parse(c)) >= threshold) lit.push([i % W, Math.floor(i / W), c]); });
-    const add = new Map();
-    lit.forEach(([x, y, c]) => { for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
-      const a = x + dx, b = y + dy, d = Math.hypot(dx, dy); if (!d || d > radius + 0.3 || !inside(a, b)) continue;
-      const k = strength * (1 - d / (radius + 1)), i = b * W + a, prev = add.get(i);
-      if (!prev || prev[1] < k) add.set(i, [c, k]); } });
-    add.forEach(([c, k], i) => { px[i] = mix(px[i] || '#000000', c, k); });
-  }
 
   // -- whole-frame helpers ----------------------------------------------------------------
-  function replaceColour(px, from, to) { for (let i = 0; i < px.length; i++) if (px[i] === from) px[i] = to; }
   function flipped(px, horizontal) {
     const out = new Array(W * H).fill(null);
     px.forEach((c, i) => { const x = i % W, y = Math.floor(i / W); out[horizontal ? y * W + (W - 1 - x) : (H - 1 - y) * W + x] = c; });
@@ -307,7 +295,6 @@
   const TINY = { cap: 5, descent: 0, upper: true, glyphs: {} };
   Object.entries(FONT).forEach(([k, rows]) => { TINY.glyphs[k] = [rows[0].length + 1, 0, 5, rows[0].length, rows.map((r) => parseInt(r.replace(/X/g, '1').replace(/\./g, '0'), 2))]; });
   const glyph = (font, ch) => font.glyphs[font.upper ? ch.toUpperCase() : ch] || font.glyphs['?'] || [0, 0, 0, 0, []];
-  const textWidth = (s, font = TINY) => [...s].reduce((w, ch) => w + glyph(font, ch)[0], 0);
   // the columns s actually lights, from where it starts: { left, right }, or null if it lights none (spaces).
   // Not the advance widths: a letter's spacing after it (or a blank column in its bitmap) isn't drawn
   function textInk(s, font = TINY) {
@@ -339,8 +326,8 @@
     return hex(...parse(c).map((v) => Math.round(v * k) / k));
   }
 
-  const api = { W, H, size, resized, hex, parse, mix, SHAPES, SHAPE_NAMES, tip, stamp, lineCells, rectCells, ellipseCells,
-    GRADIENT_TYPES, GRADIENT_STYLES, GRADIENT_AREAS, gradient, stopColour, blurAt, shadeAt, glowAt, blurAll, glowAll, addLight, over,
-    replaceColour, flipped, fill, shifted, lifted, cleared, placed, turned, mirrored, scaled, compose, FONT, TINY, text, textWidth, textInk, dimmed };
+  const api = { W, H, size, resized, hex, parse, mix, SHAPE_NAMES, tip, stamp, lineCells, rectCells, ellipseCells,
+    GRADIENT_TYPES, GRADIENT_STYLES, GRADIENT_AREAS, gradient, stopColour, blurAt, shadeAt, glowAt, blurAll, addLight, over,
+    flipped, fill, shifted, lifted, cleared, placed, turned, mirrored, scaled, compose, FONT, TINY, text, textInk, dimmed };
   window.PixelTools = api;
 })();

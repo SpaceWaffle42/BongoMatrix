@@ -1,5 +1,6 @@
 // Playlists by time of day and days for each screen: the same rules as the player's (bongo/playlists.py). Both are
 // checked against tests/fixtures/schedules.json. No page parts here, so node can load it (tests/test_schedules_ui.py).
+import { mins } from './times.js';
 
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 export const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -8,8 +9,6 @@ export const MAIN = 'main';
 export const MOST_PLAYLISTS = 8;
 export const MOST_NAME = 24;
 const DAY = 1440;
-const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
-export const mins = (t) => { const m = CLOCK.exec(t || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
 
 /** Is ``weekday`` (0 Monday) one of ``days`` (none: every day)? */
 export const dayOk = (days, weekday) => !days || !days.length || days.includes(DAYS[((weekday % 7) + 7) % 7]);
@@ -25,7 +24,7 @@ export function covers(days, from, to, weekday, m) {
 }
 
 /** How much of the week a window covers: fewer minutes is "more specific", and wins an overlap. */
-export function weekMinutes(days, from, to) {
+function weekMinutes(days, from, to) {
   const length = ((mins(to) - mins(from)) % DAY + DAY) % DAY || DAY;
   return length * (days && days.length ? new Set(days).size : 7);
 }

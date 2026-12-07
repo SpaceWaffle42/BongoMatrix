@@ -18,7 +18,7 @@ import threading
 from flask import jsonify, request
 
 from bongo import config as cfg, playlists
-from bongo.playlists import MAIN, Plan
+from bongo.playlists import Plan
 
 log = logging.getLogger("bongo.web")
 

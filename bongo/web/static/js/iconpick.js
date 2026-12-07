@@ -8,7 +8,7 @@ export function icons() {
   return iconSet;
 }
 
-export const iconImg = (set, name, size) => (name && set[name]
+const iconImg = (set, name, size) => (name && set[name]
   ? h('img', { class: 'px-icon', src: set[name].png, alt: '', width: size, height: size }) : h('span', { class: 'px-none', 'aria-hidden': 'true', style: `width:${size}px;height:${size}px` }));
 
 let open = null;   // the one picker open at a time

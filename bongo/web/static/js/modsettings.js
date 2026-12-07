@@ -83,7 +83,7 @@ function homeLine(card) {
 }
 
 /** The card for module ``m`` (from /api/modules). It loads and saves by itself. */
-export function moduleCard(m) {
+function moduleCard(m) {
   const body = h('div', { class: 'stack' }, h('p', { class: 'muted small flush' }, 'Loading…'));
   const card = h('section', { class: 'card stack module-card', 'aria-label': m.name, id: `module-${m.id}`, 'data-module-card': m.id },
     h('div', { class: 'row between wrap gap-s' }, h('h2', { class: 'h2' }, m.name), h('span', { class: 'tag' }, 'Imported')),

@@ -1,6 +1,6 @@
 // Shell: shared state, routing, header/nav, polling and the playlist draft.
 import { DEMO, hooks, get, put } from './api.js';
-import { h, icon, toast, fail, clone, same, humanize } from './ui.js';
+import { h, icon, toast, fail, clone, same, humanize, draggingFiles } from './ui.js';
 import { afterPairing } from './deeplink.js';
 
 /** Shared state. `draft` is the locally edited playlist; `config.playlist` is what the Matrix has. */
@@ -148,7 +148,7 @@ export const saved = (e) => ({ module: e.module, style: e.style || undefined, se
   playlists: e.playlists?.length && !(e.playlists.length === 1 && e.playlists[0] === 'main') ? e.playlists : undefined });
 /** The Matrix's own clock ("13:25"): its time zone, not this phone's. */
 export const matrixClock = () => S.state?.clock || `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
-export async function loadAll() {
+async function loadAll() {
   // the marks first: if another device saves in between, they are older than the config, and the next
   // save here asks rather than overwrites (the safe way round)
   const revs = await get('/api/config/revisions').catch(() => null);
@@ -270,7 +270,7 @@ export async function takeTheirs() { adopt(await fetchTheirs()); }
  *  screen open in the editor), it says so in the bar instead, and Discard there loads theirs. Without this,
  *  a page left open shows an old playlist, and applying from it puts that old one back. */
 let freshening = false;
-export async function freshen() {
+async function freshen() {
   if (freshening || document.hidden || !S.config || DEMO || path() === '/pair') return;
   freshening = true;
   try {
@@ -349,7 +349,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) fres
 
 // A file dropped beside a drop zone mustn't make the browser open it and leave the dashboard (a drop zone
 // is anything marked data-drop: Settings > Media library).
-const draggingFiles = (ev) => [...(ev.dataTransfer?.types || [])].includes('Files');
 window.addEventListener('dragover', (ev) => {
   if (!draggingFiles(ev)) return;
   ev.preventDefault();
