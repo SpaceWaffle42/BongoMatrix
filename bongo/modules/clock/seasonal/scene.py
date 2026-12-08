@@ -75,6 +75,8 @@ class SeasonalScene(Style):
     fps = 10
     left, right = 24, 40            # the subject's drawn extent on the 64 x 32 scene (the time keeps clear of it)
     perch = (21, 13)                # where the robin stands, if the scene has one
+    bottom_short = False            # on a panel under 32 rows: show the scene's bottom (True) or its top
+    band = (20, 27)                 # the rows butterflies keep to
     show_off: str | None = None     # "See it where it's used": this visitor is always there
 
     def setup_common(self) -> None:
@@ -143,7 +145,7 @@ class SeasonalScene(Style):
 
     def butterflies(self, scene, visit, k, t, art: dict) -> None:
         """A butterfly visit ``k`` of the way through; ``art``: {kind: Sprite or None}."""
-        for x, y, picture, kind in visits.butterfly_spots(visit, k, t):
+        for x, y, picture, kind in visits.butterfly_spots(visit, k, t, band=self.band):
             if a := art.get(kind):
                 fr = a.frame(picture)
                 scene.paste(fr, (x - fr.width // 2, y), fr)
@@ -166,10 +168,11 @@ class SeasonalScene(Style):
                 px[x, y] = SNOW_LYING
 
     @staticmethod
-    def frost_on(px, tops: dict, colour, amount: float) -> None:
-        """Frost on the top pixel of each column: ``amount`` of the way to ``colour``."""
+    def frost_on(px, tops: dict, colour, amount: float, skip=()) -> None:
+        """Frost on the top pixel of each column: ``amount`` of the way to ``colour`` (not on ``skip``)."""
         for x, y in tops.items():
-            px[x, y] = mix(px[x, y], colour, amount)
+            if (x, y) not in skip:
+                px[x, y] = mix(px[x, y], colour, amount)
 
     @staticmethod
     def darken(scene, night: bool, w):
@@ -201,7 +204,8 @@ class SeasonalScene(Style):
     def place(self, scene: Image.Image):
         """The panel with the 64 x 32 ``scene`` pasted in the middle: (image, x, y of the scene)."""
         img = self.ctx.canvas()
-        ox, oy = (img.width - W) // 2, (img.height - H) // 2 if img.height >= H else 0
+        ox = (img.width - W) // 2
+        oy = (img.height - H) // 2 if img.height >= H else img.height - H if self.bottom_short else 0
         img.paste(scene, (ox, oy))
         return img, ox, oy
 
@@ -218,7 +222,7 @@ class SeasonalScene(Style):
         big, small = thick(self.big, not known), thick(self.small, not known)
         wh, wm = big.width(hh) - 1, big.width(mm) - 1
         if s["time_place"] == "sides" and left - 3 >= wh + 1 and img.width - right - 3 >= wm + 1:
-            base = oy + 18
+            base = max(oy + 18, big.cap + 1)                # (a scene shown from its bottom on a short panel)
             xh = max(1, (left - 2 - wh) // 2)
             xm = right + 3 + max(0, (img.width - right - 3 - wm) // 2)
             return [(xh, base - big.cap, xh + wh, base, big, xh, base, hh, None), (xm, base - big.cap, xm + wm, base, big, xm, base, mm, None)]

@@ -1,0 +1,4 @@
+{"format":"bongo-animation","version":1,"name":"garden_bee","width":3,"height":2,"background":"#000000","loop":"loop","palette":["#2a2218","#d8e4f0","#f2c43a"],"layers":[{"name":"Bee","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":60,"cels":[". 1 . 0 2 0"]},
+{"ms":60,"cels":["3*. 0 2 0"]}
+]}

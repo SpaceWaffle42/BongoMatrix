@@ -1,0 +1,4 @@
+{"format":"bongo-animation","version":1,"name":"garden_snail","width":5,"height":3,"background":"#000000","loop":"loop","palette":["#b06a28","#d8c49a","#e8a848"],"layers":[{"name":"Snail","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":900,"cels":[". 2 0 2*. 0 2 0 2*. 4*1 ."]},
+{"ms":900,"cels":[". 2 0 2*. 0 2 0 2*. 5*1"]}
+]}

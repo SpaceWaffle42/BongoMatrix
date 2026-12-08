@@ -86,9 +86,10 @@ def flap(t: float, phase: float = 0.0, slow: bool = False) -> int:
     return (0, 1, 2, 1)[int((t + phase) * 14) % 4]
 
 
-def butterfly_spots(visit: Visit, k: float, t: float, width: int = 64) -> list:
+def butterfly_spots(visit: Visit, k: float, t: float, width: int = 64, band: tuple = (20, 27)) -> list:
     """[(x, y, picture, kind)] for each butterfly of a visit ``k`` of the way through it, ``t`` seconds in. They
-    keep to the open space under the crown (rows 20 to 28), well below the time."""
+    keep to ``band`` (top and bottom rows; one lower for one settling on a flower): the tree's is the open space
+    under its crown, rows 20 to 28."""
     side = -1 if visit.flip else 1
     def across(k):                                        # from one side to the other
         x = -6 + k * (width + 12)
@@ -132,5 +133,5 @@ def butterfly_spots(visit: Visit, k: float, t: float, width: int = 64) -> list:
             x = across(k) + side * (slots[n] + 0.9 * math.sin(0.8 * u + ph[n]))
             y = 24 + 2.4 * math.sin(1.4 * u + ph[n + 3] + n * 2.1) + 0.5 * math.sin(9 * t + n * 1.7)
             out.append((x, y, flap(t, (0.07, 0.14, 0.21)[n]), kind))
-    low = 28 if visit.flight == "settle" else 27          # only a settling one comes down to the flowers
-    return [(round(x), max(20, min(low, round(y))), fr, kind) for x, y, fr, kind in out]
+    low = band[1] + 1 if visit.flight == "settle" else band[1]   # only a settling one comes down to the flowers
+    return [(round(x), max(band[0], min(low, round(y))), fr, kind) for x, y, fr, kind in out]

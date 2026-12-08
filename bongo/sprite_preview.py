@@ -31,6 +31,10 @@ WEATHER_SCREENS = ("overview", "forecast", "ticker")
 TREE = re.compile(r"tree_(apple|oak|robin|firefly|butterfly_(?:brimstone|orange_tip|common_blue|peacock|admiral))")   # the Seasonal tree clock's drawings
 TREE_VISITOR = {"robin": "robin", "firefly": "fireflies"}
 TREE_MOMENT = {None: (7, 15, 12), "robin": (1, 15, 12), "butterfly": (5, 20, 14), "fireflies": (7, 5, 23)}   # month, day, hour
+GARDEN = re.compile(r"garden_(scene|plants|bee|blackbird|hedgehog|snail|glowworm)")   # the Seasonal garden clock's drawings
+GARDEN_VISITOR = {"bee": "bees", "blackbird": "blackbird", "hedgehog": "hedgehog", "snail": "snail", "glowworm": "glowworms"}
+GARDEN_MOMENT = {None: (6, 20, 12), "bees": (6, 20, 13), "blackbird": (4, 10, 10), "hedgehog": (7, 1, 23), "snail": (5, 5, 10),
+                 "glowworms": (6, 20, 23)}
 
 
 class Unknown(LookupError):
@@ -58,13 +62,15 @@ def built_in(name: str) -> sprites.Sprite:
 
 
 def kind(name: str) -> str | None:
-    """Which family of screens draws this sprite: "icon", "weather", "tree", or None (the logo and anything else a
+    """Which family of screens draws this sprite: "icon", "weather", "tree", "garden", or None (the logo and anything else a
     screen doesn't replace with a saved drawing)."""
     stem = animator.clean_project_name(name)
     if stem.startswith("icon_") and stem[5:] in icons.ICONS:
         return "icon"
     if TREE.fullmatch(stem):
         return "tree"
+    if GARDEN.fullmatch(stem):
+        return "garden"
     return "weather" if WEATHER.fullmatch(stem) else None
 
 
@@ -84,6 +90,14 @@ def _stage(name: str, kind_: str, now: dt.datetime):
             style.show_off = visitor
             return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
         return "clock", ("tree",), {"tree": what if what in ("apple", "oak") else "apple", "hemisphere": "north"}, draw
+    if kind_ == "garden":   # the Seasonal garden on a day and at an hour that show this drawing (a visitor: always there)
+        visitor = GARDEN_VISITOR.get(GARDEN.fullmatch(name)[1])
+        month, day_, hour = GARDEN_MOMENT[visitor]
+
+        def draw(style, at):
+            style.show_off = visitor
+            return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
+        return "clock", ("garden",), {"hemisphere": "north"}, draw
     match = WEATHER.fullmatch(name)
     code, day = CODES[match[1]], match[2] is None
     here = now.replace(tzinfo=None)
