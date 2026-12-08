@@ -25,13 +25,15 @@ window.OpenList = (function () {
   const isIcon = (p) => p.built_in && p.name.startsWith('icon_'), isWeather = (p) => p.built_in && p.name.startsWith('weather_');
   const isTree = (p) => p.built_in && p.name.startsWith('tree_'), isSleep = (p) => p.built_in && p.name.startsWith('sleep_');
   const isGarden = (p) => p.built_in && p.name.startsWith('garden_');
+  const isLake = (p) => p.built_in && (p.name.startsWith('lake_') || p.name.startsWith('seasonal_'));
   const GROUPS = [
     { title: 'Yours', pick: (p) => !p.built_in, mine: true },
-    { title: 'Built in', pick: (p) => p.built_in && !isIcon(p) && !isWeather(p) && !isTree(p) && !isGarden(p) && !isSleep(p) },
+    { title: 'Built in', pick: (p) => p.built_in && !isIcon(p) && !isWeather(p) && !isTree(p) && !isGarden(p) && !isLake(p) && !isSleep(p) },
     { title: 'Built in: icons for Calendar and Countdown', pick: isIcon, how: 'Change one, keep it 8 × 8 and save it under the same name: the Matrix shows yours (its first frame).' },
     { title: 'Built in: weather icons', pick: isWeather, how: 'One drawing for each size a screen uses. Change one, keep its size and save it under the same name: the Matrix shows yours, with its frames and their timings.' },
     { title: 'Built in: Seasonal tree clock', pick: isTree, how: 'The two trees and their visitors. A tree keeps its layers by name (Wood, Leaves in light-to-shade greens, Blossom, Fruit, and the hidden Perch where the robin stands): change one and save it under the same name, and the clock shows yours.' },
     { title: 'Built in: Seasonal garden clock', pick: isGarden, how: 'The garden and its visitors (the robin and the butterflies are the tree\'s). garden_plants has a layer per plant, drawn in flower at full height, and garden_scene keeps its layers by name (Fence, Evergreen, Bath, Water, Spade, Ground, and the hidden Perch where the robin stands): change one and save it under the same name, and the clock shows yours.' },
+    { title: 'Built in: Seasonal lake clock', pick: isLake, how: 'The lake and its visitors (seasonal_bat is shared by the Seasonal scenes). lake_scene keeps its layers by name (Water, Bank, Reeds with their brown bulrush heads, Lilies): change one and save it under the same name, and the clock shows yours.' },
     { title: 'Built in: sleep screens', pick: isSleep, how: 'Sleep screens drawn in layers (the others are under Presets > Sleep screens). Change one, save it as a GIF, and pick that GIF for Sleep.' },
   ];
 

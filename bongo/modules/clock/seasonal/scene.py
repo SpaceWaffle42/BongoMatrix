@@ -98,8 +98,11 @@ class SeasonalScene(Style):
 
     def light(self, now: dt.datetime) -> tuple[bool, bool]:
         """(night, dusk or dawn) at ``now``, by the sun at the Matrix's location (London if none is set)."""
+        return self.light_at(now, now.hour * 3600 + now.minute * 60 + now.second)
+
+    def light_at(self, now: dt.datetime, s: float) -> tuple[bool, bool]:
+        """(night, dusk or dawn) at ``s`` seconds after midnight on ``now``'s day."""
         rise, set_ = self.sun(now)
-        s = now.hour * 3600 + now.minute * 60 + now.second
         night = s < rise or s >= set_
         return night, abs(s - rise) < DUSK or abs(s - set_) < DUSK
 
@@ -193,19 +196,41 @@ class SeasonalScene(Style):
         return scene
 
     # -- the scene on the panel, and the time ----------------------------------------------------------
-    def finish(self, scene, now, w, t):
-        """The scene on the panel with the time (if shown) and the weather drawn over both, never on the time."""
+    def finish(self, scene, now, w, t, also_keep_out=None, before_time=None):
+        """The scene on the panel with the time (if shown) and the weather drawn over both, never on the time.
+        ``also_keep_out(x, y)``: more places the weather stays off, in scene rows and columns (they may run past the
+        scene: below it on a tall panel). ``before_time(img, ox, oy, clear)``: draws on the whole panel before the
+        time and the weather (flying birds), keeping off wherever ``clear(x, y)``; see ``paste_clear``."""
         img, ox, oy = self.place(scene)
         boxes = self.time_boxes(img, ox, oy, now) if self.settings["show_time"] else []
-        sky.draw(img, w, t, self.keep_out(boxes))
+        clear = self.keep_out(boxes)
+        if before_time:
+            before_time(img, ox, oy, clear)
+        weather_off = clear if also_keep_out is None else (lambda x, y: clear(x, y) or also_keep_out(x - ox, y - oy))
+        sky.draw(img, w, t, weather_off)
         self.draw_time(img, boxes)
         return img
+
+    @staticmethod
+    def paste_clear(img, fr, x: int, y: int, clear) -> None:
+        """Paste the picture ``fr`` on the panel at (x, y), leaving out its pixels wherever ``clear(x, y)``."""
+        alpha = fr.getchannel("A")
+        a = alpha.load()
+        for v in range(fr.height):
+            for u in range(fr.width):
+                if a[u, v] and clear(x + u, y + v):
+                    a[u, v] = 0
+        img.paste(fr.convert("RGB"), (x, y), alpha)
+
+    def origin(self, width: int, height: int) -> tuple[int, int]:
+        """Where the 64 x 32 scene's top left goes on a ``width`` x ``height`` panel: in the middle; on a panel under
+        32 rows, its top rows (or its bottom rows, for a scene with ``bottom_short``)."""
+        return (width - W) // 2, (height - H) // 2 if height >= H else height - H if self.bottom_short else 0
 
     def place(self, scene: Image.Image):
         """The panel with the 64 x 32 ``scene`` pasted in the middle: (image, x, y of the scene)."""
         img = self.ctx.canvas()
-        ox = (img.width - W) // 2
-        oy = (img.height - H) // 2 if img.height >= H else img.height - H if self.bottom_short else 0
+        ox, oy = self.origin(img.width, img.height)
         img.paste(scene, (ox, oy))
         return img, ox, oy
 

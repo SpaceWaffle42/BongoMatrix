@@ -1,0 +1,5 @@
+{"format":"bongo-animation","version":1,"name":"seasonal_bat","width":5,"height":3,"background":"#000000","loop":"loop","palette":["#7a6a86","#a090ae"],"layers":[{"name":"Bat","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":80,"cels":["1 3*. 1 . 3*0 3*. 0 2*."]},
+{"ms":80,"cels":["5*. 1 3*0 1 2*. 0 2*."]},
+{"ms":80,"cels":["6*. 3*0 . 1 . 0 . 1"]}
+]}

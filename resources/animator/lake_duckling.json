@@ -1,0 +1,4 @@
+{"format":"bongo-animation","version":1,"name":"lake_duckling","width":3,"height":2,"background":"#000000","loop":"loop","palette":["#8a6a3a","#e08a30","#e8c858"],"layers":[{"name":"Duckling","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":300,"cels":[". 2 1 0 2*2"]},
+{"ms":300,"cels":[". 2 . 0 2*2"]}
+]}

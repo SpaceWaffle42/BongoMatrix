@@ -35,6 +35,10 @@ GARDEN = re.compile(r"garden_(scene|plants|bee|blackbird|hedgehog|snail|glowworm
 GARDEN_VISITOR = {"bee": "bees", "blackbird": "blackbird", "hedgehog": "hedgehog", "snail": "snail", "glowworm": "glowworms"}
 GARDEN_MOMENT = {None: (6, 20, 12), "bees": (6, 20, 13), "blackbird": (4, 10, 10), "hedgehog": (7, 1, 23), "snail": (5, 5, 10),
                  "glowworms": (6, 20, 23)}
+LAKE = re.compile(r"(?:lake_(scene|drake|hen|duckling|heron|dragonfly)|seasonal_(bat))")   # the Seasonal lake clock's drawings
+LAKE_VISITOR = {"drake": "ducks", "hen": "ducks", "duckling": "brood", "heron": "heron", "dragonfly": "dragonfly", "bat": "bats"}
+LAKE_MOMENT = {None: (7, 1, 12), "ducks": (4, 10, 10), "brood": (5, 1, 10), "heron": (9, 5, 11), "dragonfly": (7, 10, 14),
+               "bats": (6, 20, 21)}
 
 
 class Unknown(LookupError):
@@ -62,8 +66,8 @@ def built_in(name: str) -> sprites.Sprite:
 
 
 def kind(name: str) -> str | None:
-    """Which family of screens draws this sprite: "icon", "weather", "tree", "garden", or None (the logo and anything else a
-    screen doesn't replace with a saved drawing)."""
+    """Which family of screens draws this sprite: "icon", "weather", "tree", "garden", "lake", or None (the logo and
+    anything else a screen doesn't replace with a saved drawing)."""
     stem = animator.clean_project_name(name)
     if stem.startswith("icon_") and stem[5:] in icons.ICONS:
         return "icon"
@@ -71,7 +75,20 @@ def kind(name: str) -> str | None:
         return "tree"
     if GARDEN.fullmatch(stem):
         return "garden"
+    if LAKE.fullmatch(stem):
+        return "lake"
     return "weather" if WEATHER.fullmatch(stem) else None
+
+
+def _seasonal(look: str, visitor: str | None, moment: tuple, now: dt.datetime, **settings):
+    """A Seasonal clock scene on a day and at an hour (``moment``: month, day, hour) that show a drawing, with
+    ``visitor`` (if any) always there."""
+    month, day_, hour = moment
+
+    def draw(style, at):
+        style.show_off = visitor
+        return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
+    return "clock", (look,), {**settings, "hemisphere": "north"}, draw
 
 
 def _stage(name: str, kind_: str, now: dt.datetime):
@@ -81,23 +98,18 @@ def _stage(name: str, kind_: str, now: dt.datetime):
         event = {"title": icons.label(icon), "date": (now.date() + dt.timedelta(days=9)).isoformat(), "repeat": "once", "icon": icon}
         settings = {"holidays": [], "events": [event], "icons": True, "linked_calendars": False}
         return "calendar", ICON_SCREENS, settings, lambda style, at: style.render(at)
-    if kind_ == "tree":   # the Seasonal tree clock on a day and at an hour that show this drawing (a visitor: always there)
+    if kind_ == "tree":
         what = TREE.fullmatch(name)[1]
         visitor = f"butterfly:{what[10:]}:chase" if what.startswith("butterfly_") else TREE_VISITOR.get(what)
-        month, day_, hour = TREE_MOMENT[visitor and visitor.split(":")[0]]
-
-        def draw(style, at):
-            style.show_off = visitor
-            return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
-        return "clock", ("tree",), {"tree": what if what in ("apple", "oak") else "apple", "hemisphere": "north"}, draw
-    if kind_ == "garden":   # the Seasonal garden on a day and at an hour that show this drawing (a visitor: always there)
+        return _seasonal("tree", visitor, TREE_MOMENT[visitor and visitor.split(":")[0]], now,
+                         tree=what if what in ("apple", "oak") else "apple")
+    if kind_ == "garden":
         visitor = GARDEN_VISITOR.get(GARDEN.fullmatch(name)[1])
-        month, day_, hour = GARDEN_MOMENT[visitor]
-
-        def draw(style, at):
-            style.show_off = visitor
-            return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
-        return "clock", ("garden",), {"hemisphere": "north"}, draw
+        return _seasonal("garden", visitor, GARDEN_MOMENT[visitor], now)
+    if kind_ == "lake":
+        m = LAKE.fullmatch(name)
+        visitor = LAKE_VISITOR.get(m[1] or m[2])
+        return _seasonal("lake", visitor, LAKE_MOMENT[visitor], now)
     match = WEATHER.fullmatch(name)
     code, day = CODES[match[1]], match[2] is None
     here = now.replace(tzinfo=None)

@@ -25,8 +25,8 @@ class Visit:
     start: float      # seconds since midnight
     length: float
     flip: bool = False
-    kinds: tuple = ()          # butterflies: which kind each one is
-    flight: str = ""           # butterflies: flutter, chase, settle or dance
+    kinds: tuple = ()          # who comes: which kind each butterfly is, or which ducks (the lake)
+    flight: str = ""           # how: a butterfly's flutter, chase, settle or dance; ducks' fly or brood (the lake)
     seed: int = 0
 
     def at(self, s: float) -> float | None:

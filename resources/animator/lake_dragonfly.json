@@ -1,0 +1,4 @@
+{"format":"bongo-animation","version":1,"name":"lake_dragonfly","width":5,"height":2,"background":"#000000","loop":"loop","palette":["#2a7aa0","#3cb4e0","#c8e0f0"],"layers":[{"name":"Dragonfly","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":60,"cels":[". 2 . 2 . 4*1 0"]},
+{"ms":60,"cels":["2 . 2 2*. 4*1 0"]}
+]}
