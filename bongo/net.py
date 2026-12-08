@@ -55,6 +55,13 @@ OFFLINE_WINDOW = 5 * 60  # offline mode: setup stays open this long after the Ma
 OFFLINE_OPEN_AFTER = 30  # ...opening once it has had this long to find a saved network
 NOTICE = 6               # s a one-off message (setup closed, offline mode off) stays on the panel
 LEASES = "/var/lib/NetworkManager/dnsmasq-*.leases"   # who has joined the setup hotspot (its DHCP leases)
+SETUP_RETRY = 60        # s between tries to open setup Wi-Fi after it wouldn't start (the panel counts down to the next)
+FIRST_RETRY = 10        # s before the second try, after the first fails (the radio may still be coming up: nothing said yet)
+NO_ADAPTER_LOOKS = 3    # empty adapter lists, NO_ADAPTER_APART s or more apart, before "no Wi-Fi adapter" is said (about
+NO_ADAPTER_APART = 10   # 20 s: at start-up NetworkManager may list the board's own wlan0 a moment late)
+CONFIGS = ("/boot/firmware/config.txt", "/boot/config.txt")   # where dtoverlay=disable-wifi switches the board's own off
+MODEL = "/proc/device-tree/model"   # the board, e.g. "Raspberry Pi Zero 2 W Rev 1.0"
+ONBOARD = ("Zero W", "Zero 2 W", "3 Model B", "3 Model A Plus", "4 Model B", "400", "5 Model B", "500")   # boards with Wi-Fi of their own
 ADAPTERS_AGE = 10       # s the list of Wi-Fi adapters is kept before it's asked for again (the setup page asks every 3 s)
 # The setup hotspot is plain WPA2 with AES and no protected management frames: NetworkManager's own defaults
 # (it offers WPA3 and PMF where it thinks it can) make many phones answer "incorrect password".
@@ -130,6 +137,10 @@ class Status:
     offline_left: int = 0              # s until the setup hotspot closes for good, while it is open in offline mode
     notice: tuple = ()                 # a one-off message for the panel (lines), shown until ``notice_until``
     notice_until: float = 0.0
+    problem: str = ""                  # why setup can't open: "no_adapter" or "setup_failed" (the panel says so until
+    #                                    it is online or setup opens; never in offline mode)
+    retry_at: float = 0.0              # (clock) when setup is tried again after it wouldn't start
+    onboard: bool = False              # the board has Wi-Fi of its own (the panel's advice: restart, not plug one in)
 
     def public(self) -> dict:
         return {"state": self.state, "ssid": self.ssid, "wired": self.wired, "since": self.since,
@@ -143,6 +154,27 @@ def band_of(freq: str) -> str:
     digits = re.match(r"\d+", (freq or "").strip())
     mhz = int(digits.group()) if digits else 0
     return "2.4" if 2300 <= mhz < 2600 else "5" if 4900 <= mhz < 5900 else ""
+
+
+def onboard_wifi(path: str = MODEL, configs=CONFIGS) -> bool:
+    """Whether this board has Wi-Fi of its own (a Pi Zero 2 W, 3, 4, 400, 5) that is meant to be on: then no adapter
+    at all means the onboard one has failed (firmware, a blocked radio, power) and a restart is the fix, not plugging
+    one in. Switched off on purpose (``dtoverlay=disable-wifi`` in config.txt) it doesn't count: plug one in."""
+    try:
+        with open(path, "rb") as f:
+            model = f.read(200).rstrip(b"\0").decode("ascii", "replace")
+    except OSError:
+        return False
+    if not (model.startswith("Raspberry Pi") and any(f" {kind}" in model for kind in ONBOARD)):
+        return False
+    for config in configs:
+        try:
+            with open(config, encoding="utf-8", errors="replace") as f:
+                if any(re.match(r"\s*dtoverlay\s*=\s*(pi3-)?disable-wifi\b", line) for line in f):
+                    return False
+        except OSError:
+            continue
+    return True
 
 
 def adapter_kind(dev: str, sysfs: str = "/sys/class/net") -> str:
@@ -308,6 +340,10 @@ class Manager:
         self.leases = LEASES
         self._opened_wall = 0.0            # (wall clock) when the hotspot last opened: older leases are from before
         self._radio_off = False            # we switched the Wi-Fi radio off (offline mode without reconnecting)
+        self._empty: list[float] = []      # when no Wi-Fi adapter was listed (looks NO_ADAPTER_APART apart) since there was one
+        self._fails = 0                    # setup Wi-Fi starts that failed in a row
+        self._next_try = 0.0               # (clock) setup isn't tried again before this
+        self._said = ""                    # the problem logged (once: "no_adapter" or "setup_failed")
 
     # -- what NetworkManager knows -------------------------------------------------------------
     def devices(self) -> list[tuple[str, str, str]]:
@@ -457,11 +493,13 @@ class Manager:
             five = five or "5GHZ:YES" in caps.upper().replace(" ", "")
         return ("2.4", "5") if five else ("2.4",)
 
-    def wifi_devices(self) -> list[str]:
+    def wifi_devices(self, strict: bool = False) -> list[str] | None:
+        """The Wi-Fi adapters NetworkManager lists. If it doesn't answer: none, or (``strict``) None, which isn't the
+        same as none (setup can't open: bongo/setup_screen.py)."""
         try:
             return [dev for dev, kind, _state in self.devices() if kind == "wifi"]
         except RuntimeError:
-            return []
+            return None if strict else []
 
     def pick_device(self, heard: Network | None) -> str:
         """The Wi-Fi adapter to use for a network: the one chosen in Settings (while it's here), else one that
@@ -821,8 +859,78 @@ class Manager:
                 self._enter("connecting", "setup wouldn't reopen")
             self.status.joining = None
 
+    # -- when setup can't open (the panel says so: bongo/setup_screen.py) -------------------------------------
+    def _setup_possible(self, now: float) -> bool:
+        """False while setup can't open: no Wi-Fi adapter is listed (looked at every tick, so one plugged in is used
+        straight away), or the next try after a failed start isn't due."""
+        if self._empty:
+            here = self.wifi_devices(strict=True)
+            if here is None:
+                return False                  # NetworkManager didn't answer: no change, nothing said again
+            if not here:
+                self._no_adapter(now)
+                return False
+            if self._said == "no_adapter":
+                log.info("a Wi-Fi adapter is here now (%s)", ", ".join(here))
+                self._said, self.status.problem = "", ""
+            self._empty = []
+            if self.saved():                  # a saved network may be in range now: one go at it before setup takes the radio
+                self.nudge()
+                self._next_try = now + NUDGE
+                return False
+        return now >= self._next_try
+
+    def _no_adapter(self, now: float) -> None:
+        """No Wi-Fi adapter listed. Said (panel and log) only once it has been so for ``NO_ADAPTER_LOOKS`` looks."""
+        if len(self._empty) < NO_ADAPTER_LOOKS and (not self._empty or now - self._empty[-1] >= NO_ADAPTER_APART):
+            self._empty.append(now)
+        if len(self._empty) < NO_ADAPTER_LOOKS:
+            return
+        st = self.status
+        if self._said != "no_adapter":
+            st.onboard = onboard_wifi()
+            log.warning("no Wi-Fi adapter found, so setup Wi-Fi can't open: %s", "the board's own Wi-Fi isn't there "
+                        "(restart the Matrix)" if st.onboard else "plug in a Wi-Fi adapter")
+            self._said = "no_adapter"
+        self._problem("no_adapter")
+
+    def _setup_failed(self, error, now: float) -> None:
+        """Setup Wi-Fi didn't start: as there is no Wi-Fi adapter at all, or (one is there) it wouldn't. The first time
+        it is tried again in ``FIRST_RETRY`` s with nothing said; from the second failure in a row the panel says so
+        and counts down ``SETUP_RETRY`` s to each next try."""
+        here = self.wifi_devices(strict=True)
+        if here == []:
+            self._no_adapter(now)
+            return
+        if here is None:                      # (NetworkManager didn't answer: no change; a try again soon)
+            self._next_try = now + FIRST_RETRY
+            return
+        self._empty = []
+        self._fails += 1
+        if self._fails == 1:
+            self._next_try = now + FIRST_RETRY
+            log.info("setup Wi-Fi didn't start (%s): trying again in %d s", error, FIRST_RETRY)
+            return
+        self._next_try = self.status.retry_at = now + SETUP_RETRY
+        if self._said != "setup_failed":   # (said once, offline mode or not)
+            log.warning("setup Wi-Fi wouldn't start (%s): trying again every %d s. If it keeps failing, this Wi-Fi "
+                        "adapter may not be able to host setup Wi-Fi: try another adapter", error, SETUP_RETRY)
+            self._said = "setup_failed"
+        else:
+            log.info("setup Wi-Fi still wouldn't start (%s)", error)
+        self._problem("setup_failed")
+
+    def _problem(self, kind: str) -> None:
+        """Note why setup can't open, for the panel: never in offline mode (it isn't meant to be online)."""
+        self.status.problem = "" if self.offline_active() else kind
+
     # -- the state machine --------------------------------------------------------------------
     def _enter(self, state: str, note: str) -> None:
+        if state in ("connected", "setup"):   # the panel's message holds until now
+            if self._said:
+                log.info("setup Wi-Fi problem over: %s", "online" if state == "connected" else "setup Wi-Fi is open")
+            self.status.problem, self.status.retry_at, self._said = "", 0.0, ""
+            self._fails, self._empty, self._next_try = 0, [], 0.0
         if state == "connected":
             self.status.error = ""   # on a network now: an earlier "couldn't join" no longer applies
         if self.status.state != state:
@@ -909,8 +1017,17 @@ class Manager:
             if offline:
                 wait = min(wait, OFFLINE_OPEN_AFTER)
             if not self.saved() or now - st.since >= wait:
-                self.open_setup("no saved network yet" if not self.saved() else
-                                "no saved network for 5 minutes" if wait == SETUP_AFTER else "its saved network isn't here")
+                if not self._setup_possible(now):
+                    if not self._empty and self.saved() and now - self.last_nudge >= NUDGE:
+                        self.nudge()   # (waiting to try setup again: a saved network coming back is still joined)
+                    return st.state
+                if self._fails:
+                    self.unblock()     # (a radio blocked since start-up lists as an adapter, and fails every try)
+                try:
+                    self.open_setup("no saved network yet" if not self.saved() else
+                                    "no saved network for 5 minutes" if wait == SETUP_AFTER else "its saved network isn't here")
+                except RuntimeError as error:
+                    self._setup_failed(error, now)
             elif now - self.last_nudge >= NUDGE:
                 self.nudge()
             return self.status.state

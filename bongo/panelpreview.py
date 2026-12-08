@@ -26,6 +26,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from bongo import timesync
+
 log = logging.getLogger(__name__)
 
 LAPSE = 30.0    # s without a renewal from the page before the hold ends
@@ -377,7 +379,11 @@ def _work(hold: Hold) -> None:
         style, asked = hold.style, hold.asked
         image = error = why = None
         try:
-            image = style.render(style.ctx.now())
+            if getattr(style, "needs_clock", False) is True and not timesync.known():   # (a preview's ctx always knows
+                from bongo.player import not_set_frame                             # its moment; the panel doesn't)
+                image = not_set_frame(style, time.monotonic())
+            else:
+                image = style.render(style.ctx.now())
             why = hold.gave_up(style) if hold.gave_up else None
         except Exception as problem:   # (said by the player's side, once: ``PanelPreview._take``)
             error = problem

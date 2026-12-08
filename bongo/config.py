@@ -170,7 +170,10 @@ def context_factory(config: dict):
     pet = pets.of(config)
     home = config.get("location") or None
     calendar = calendar_look(config)
-    return lambda: Context(width=area.width, height=area.height, tz=tz, pet=pet, home=home, calendar=calendar)
+    from bongo import timesync
+    timesync.CLOCK.offline = config.get("offline_mode") is True   # (offline mode: no time is coming, so no grace)
+    return lambda: Context(width=area.width, height=area.height, tz=tz, pet=pet, home=home, calendar=calendar,
+                           clock_known=timesync.known)
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",

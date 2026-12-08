@@ -54,6 +54,7 @@ def lit_cells(now: dt.datetime) -> set:
 class WordGrid(Style):
     """Word grid: a grid of letters where the words for the time light up."""
     group = "Word"
+    needs_clock = True   # (no words for an unknown time: the core's "time not set" screen while the clock isn't set)
     fps = 2
     defaults = {"colour": "#FFD28C", "unlit_colour": "#221E1C", "background": "#000000"}
     basic = ("colour",)
@@ -112,6 +113,7 @@ def draw_lines(img, fonts, words, shown, colours) -> None:
 class WordLines(Style):
     """Word lines: the time in words on up to three lines, typed in when it changes."""
     group = "Word"
+    needs_clock = True
     fps = 20
     defaults = {"minutes_colour": "#78C8FF", "link_colour": "#C8C8D2", "hour_colour": "#FFFFFF", "background": "#000000"}
     TYPE = 0.1    # seconds a letter

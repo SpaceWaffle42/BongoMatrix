@@ -9,7 +9,7 @@ from bongo.fonts import align_x, middle, names
 from bongo.module import Style
 from bongo.scroll import Scrolls
 
-from ..common import date_text, hm
+from ..common import date_text, hm, thick
 from .field import field
 from .glide import Glides
 from .palettes import METRO, METRO_SWATCHES, enabled_custom, metro_from, rgb
@@ -128,19 +128,20 @@ class Metro(Glides, Scrolls, Style):
         else:
             time_y = h - 14 if show_date else middle(self.time_font, h)
         labels = []
+        known = self.ctx.time_known()                       # (not set yet: --:-- and a dashed date)
         if s["show_time"]:
-            label = hm(now, s["hours"])
+            label = hm(now, s["hours"], known=known)
             tight = s["time_y"] is None and h < 30   # a short panel: the digits must clear the top edge
-            labels.append((fitting(self.ctx.fonts, self.time_font, label, w, time_y if tight else None), label,
+            labels.append((thick(fitting(self.ctx.fonts, self.time_font, label, w, time_y if tight else None), not known), label,
                            s["time_align"], time_y, p["text"]))
         scrolling = None    # a date too long for the width, even in a smaller font: it scrolls (and is read through)
         if show_date:
-            date = date_text(now, s["date_format"])
+            date = date_text(now, s["date_format"], known=known)
             date = date.upper() if s["uppercase_date"] else date
             auto = s["time_y"] is None and s["date_y"] is None and s["show_time"]   # (your own positions: your call)
             font, fits = date_font(self.ctx.fonts, self.date_font, date, w, date_y - time_y - 1 if auto else None)
             if fits:
-                labels.append((font, date, s["date_align"], date_y, p["accent"]))
+                labels.append((thick(font, not known), date, s["date_align"], date_y, p["accent"]))
             else:
                 scrolling = (font, date, date_y)
         placed = [(font, label, align_x(align, font.width(label), w), y, ink)

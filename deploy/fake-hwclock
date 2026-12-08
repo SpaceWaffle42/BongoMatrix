@@ -1,0 +1,15 @@
+# fake-hwclock for the Bongo Matrix OS image (an image item, for Billy: an update never installs it).
+#
+# A Pi has no clock that runs while it is off. fake-hwclock saves the time every hour and puts it back at boot, so
+# after a power cut the clock starts near the right time instead of the image's build date. Until the internet (or a
+# phone, from the Now page) sets it, the Matrix still counts it as not set: clocks show --:-- and the panel runs at
+# its night brightness (bongo/timesync.py). The display logs a warning at start-up on a Pi where it is missing.
+#
+# Install and point it at the data partition (power-loss design: the root file system may be read-only):
+#   sudo apt-get install -y fake-hwclock
+#   sudo mkdir -p /data/system
+#   sudo cp deploy/fake-hwclock /etc/default/fake-hwclock
+#   sudo fake-hwclock save force
+# Check: `fake-hwclock load` at boot and the hourly cron (/etc/cron.hourly/fake-hwclock) are in place, and
+# /data/system/fake-hwclock.data changes each hour.
+FILE=/data/system/fake-hwclock.data

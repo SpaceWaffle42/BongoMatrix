@@ -4,7 +4,7 @@ import re
 # The public number, Semantic Versioning (MAJOR.MINOR.PATCH), bumped once by every merge request with
 # tools/bump_version.py (major: breaking, minor: new backward-compatible functionality, patch: a fix). (Builds before the public numbering stamped "3.0.0.dev0" and
 # other "3.x" strings: bongo.hub.version_key counts those as older than this.)
-__version__ = "1.11.0"
+__version__ = "1.12.1"
 
 PUBLIC_BRANCH = "main"
 BRANCH_SHOWN = 24   # the most characters of a branch name the label carries

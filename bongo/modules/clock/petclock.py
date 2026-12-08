@@ -24,7 +24,7 @@ from bongo.modules.pet.art import load, missing
 from bongo.modules.pet.styles import away_now
 from bongo.pets import wearing
 
-from .common import HOURS, hm, scaled, unit
+from .common import HOURS, hm, scaled, thick, unit
 
 W, H, FLOOR = 64, 32, 32
 BASE = 19                       # baseline of the time: digits on rows 9-18
@@ -86,7 +86,7 @@ class PetClock(Style):
     basic = ("hours", "visits")
 
     def setup(self):
-        self.font = self.ctx.fonts("9x18B")
+        self.font = self.plain = self.ctx.fonts("9x18B")
         self.small = self.ctx.fonts("tom-thumb")
         self.bg = Image.new("RGB", (W, H))
         for y in range(H):
@@ -115,8 +115,10 @@ class PetClock(Style):
         return self.listed[key]
 
     def render(self, now):
-        text = hm(now, self.settings["hours"])
-        if missing(self.ctx.pet.kind):                       # no pet art yet: just the time
+        known = self.ctx.time_known()
+        text = hm(now, self.settings["hours"], known=known)
+        self.font = thick(self.plain, not known)             # (not set yet: --:--, 2 px dashes, and no visits)
+        if missing(self.ctx.pet.kind) or not known:          # no pet art yet: just the time
             return scaled(self.draw({}, text, now), self.ctx.width, self.ctx.height)
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         k = int((now - midnight).total_seconds() // ROLL)

@@ -55,7 +55,10 @@ def _sleep_first(config: dict, now: dt.datetime, change: dt.datetime | None) -> 
         rule = Schedule.from_config(config)
         if not (rule.sleeps and rule.sleep_from and rule.sleep_to) or rule.asleep(now):
             return None
-        nap = now + dt.timedelta(seconds=rule.seconds_until_change(now))
+        left = rule.seconds_until_change(now)
+        if left is None:   # (the clock isn't set: no sleep hours to come until it is)
+            return None
+        nap = now + dt.timedelta(seconds=left)
         if change is not None and nap > change:
             return None
         return {"at": nap.isoformat(), "clock": rule.sleep_from,

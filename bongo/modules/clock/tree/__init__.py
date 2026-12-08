@@ -23,7 +23,7 @@ from bongo.colours import rgb
 from bongo.holidays.sky import sunrise_sunset
 from bongo.module import Style
 
-from ..common import HOURS
+from ..common import HOURS, thick
 from . import sky, wildlife, year
 
 W, H = 64, 32
@@ -262,8 +262,11 @@ class SeasonalTree(Style):
         hour = now.hour if s["hours"] == "24" else (now.hour % 12 or 12)
         hh = f"{hour:02d}" if s["hours"] == "24" else str(hour)
         mm = f"{now.minute:02d}"
+        known = self.ctx.time_known()
+        if not known:   # (not set yet: -- either side, 2 px dashes; the tree keeps the day it was switched off)
+            hh = mm = "--"
         left, right = self.left + ox, self.right + ox
-        big, small = self.big, self.small
+        big, small = thick(self.big, not known), thick(self.small, not known)
         wh, wm = big.width(hh) - 1, big.width(mm) - 1
         if s["time_place"] == "sides" and left - 3 >= wh + 1 and img.width - right - 3 >= wm + 1:
             base = oy + 18

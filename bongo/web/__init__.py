@@ -29,11 +29,11 @@ from werkzeug.exceptions import HTTPException
 
 from bongo import version_label
 from bongo import animator, config as cfg, logo, net, netname, pets, sprite_preview, update
-from bongo import addons, events, media, pages, places, popups, private, standins
+from bongo import addons, events, media, pages, places, popups, private, standins, notices, timesync
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
-from bongo.pairing import SWAP_SECONDS, Full
+from bongo.pairing import SWAP_SECONDS, CodeShowing, Full
 from bongo.colourtest import ColourTest
 from bongo.player import Entry
 from bongo.schema import describe
@@ -328,9 +328,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if len(last_show) > 200:
                 last_show.clear()
             last_show[who] = now
-        if pairing.code_showing:   # (a code to remove a device is up: the PIN would sit under it)
-            abort(429, "The panel is showing a code for removing a device just now. Try again in a couple of minutes.")
-        wait = pairing.show_pin(paired=paired)
+        try:   # (a code to remove a device is up: a stranger waits; a paired browser ends that removal, bongo/pairing.py)
+            wait = pairing.show_pin(paired=paired)
+        except CodeShowing as busy:
+            abort(429, str(busy))
         if wait:   # shown again and again with nobody pairing: the panel gets a rest (bongo/pairing.py)
             minutes = math.ceil(wait / 60)
             abort(429, f"The PIN has been shown several times and nobody paired. Try again in {minutes} minute{'s' if minutes > 1 else ''}.")
@@ -386,10 +387,21 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         return swap_done(jsonify(ok=pairing.cancel_swap(request.cookies.get(SWAP_COOKIE))))
 
     def unpaired(device: dict, why: str) -> None:
-        """A device was unpaired (Settings > Paired devices, or removed to make room): what it had open ends now."""
-        live.preview.unpaired(device["id"])   # (its Preview on the panel, if any, ends now: not 30 s from now)
-        pages.HUB.shut_device(device["id"])   # (and any module page it has open closes now)
-        logging.getLogger("bongo.pairing").info("unpaired %s %s", device.get("name") or "a device", why)
+        """A device was unpaired (Settings > Paired devices, or removed to make room): what it had open ends now. The
+        unpairing is saved already, so tidying up after it never fails the request (it is logged, names only)."""
+        log = logging.getLogger("bongo.pairing")
+        name = device.get("name") or "a device"
+        # each on its own, the hub first: one failing never leaves the other undone, and an unpaired device must
+        # never keep a module page open
+        try:
+            pages.HUB.shut_device(device["id"])   # (any module page it has open closes now)
+        except Exception as error:
+            log.warning("unpaired %s, but closing its module pages failed (%s)", name, type(error).__name__)
+        try:
+            live.preview.unpaired(device["id"])   # (and its Preview on the panel, if any, ends now: not 30 s from now)
+        except Exception as error:
+            log.warning("unpaired %s, but ending its Preview failed (%s)", name, type(error).__name__)
+        log.info("unpaired %s %s", name, why)
 
     @app.get("/api/pair/status")
     def pair_status():
@@ -429,7 +441,16 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                        # the SD card's space and how this start came about (Settings > Device, Logs, Now)
                        storage=card_space(), last_start=events.summary(Path(config_path).parent),
                        # {"sleep" | "brightness": a module's name}: the one in force now was set by that module
-                       set_by=background.CONTROLS.set_by() if background.CONTROLS else {})
+                       set_by=background.CONTROLS.set_by() if background.CONTROLS else {},
+                       time=timesync.CLOCK.state())   # whether the Matrix's clock is set (Now: "Set the time from this phone")
+
+    def dimmed_unset(config) -> bool:
+        """The clock isn't set and the brightness goes by the time: the panel runs dimmed (bongo/schedule.py)."""
+        try:
+            from bongo.schedule import Schedule
+            return not timesync.confirmed() and Schedule.from_config(config).dims_unset()
+        except Exception:   # (a line on the hub: never a reason for it to fail)
+            return False
 
     def card_space() -> dict | None:
         try:
@@ -466,6 +487,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         picture = config["web"].get("hub_picture", True) is not False
         if picture and live.frame_png(public=True) is None:
             warnings.append("No picture yet")
+        if dimmed_unset(config):
+            warnings.append(notices.DASHBOARD["hub_dimmed"])
         return jsonify(id=netname.mac_suffix(), name=config.get("name") or netname.DEFAULT_NAME, version=__version__, label=version_label(update.source(config)[1]),
                        **software(config),   # which build, and whether a newer one is ready: for the hub's Update… button
                        playing=label(entry["module"], entry.get("style")) if entry.get("module") else None,
@@ -2199,6 +2222,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     # -- a way back from panel settings that blank the panel (Settings > Device > Advanced: panel) -------
     from bongo import panelguard
     panelguard.register(app, body, save_lock)
+    timesync.register(app, body)   # Now > "Set the time from this phone" (bongo/timesync.py)
 
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
     @app.post("/api/restart")

@@ -31,13 +31,14 @@ import subprocess
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from bongo import daylight, fade, media, playlists
+from bongo import daylight, fade, media, playlists, timesync
 from bongo.player import Entry
 
 STILL_SECONDS = 7.0
 VIDEO_CAP = 15.0   # seconds: the Media module plays a video's first 15 s (see bongo.modules.media)
 FITS = ("fit", "fill", "pixel")
 SLEEP_ENTRY_SECONDS = 60  # a sleep screen is re-shown (same file) about every minute, in whole passes, so wakes are prompt
+UNSET_LEAST = 8   # % the panel runs at while the clock isn't set and the night brightness is off or 0: low, still readable
 
 
 def within(now: dt.datetime, start: str, end: str) -> bool:
@@ -234,7 +235,15 @@ class Schedule:
         return bool(self.sleep_sources)
 
     def asleep(self, now: dt.datetime) -> bool:
-        return bool(self.sleeps and self.sleep_from and within(now, self.sleep_from, self.sleep_to))
+        """In the sleep hours now. Never while the Matrix's clock isn't set (bongo/timesync.py): a clock put back to
+        when it was switched off would send it to sleep at noon, or keep it awake all night. Meanwhile it runs at
+        its night brightness (``level``), and the player looks again the moment the time is set."""
+        return bool(self.sleeps and self.sleep_from and within(now, self.sleep_from, self.sleep_to) and timesync.confirmed())
+
+    def dims_unset(self) -> bool:
+        """Whether the brightness goes by the time (sleep hours, or Follow daylight): then, while the clock isn't set,
+        the panel runs at its night brightness (council 8 Dec 2026, W2b)."""
+        return bool(self.sleeps and self.sleep_from and self.sleep_to) or self.daylight is not None
 
     def sleep_entry(self) -> Entry | None:
         """Tonight's Sleep screen: one source picked at random, kept until wake."""
@@ -260,8 +269,8 @@ class Schedule:
 
     def seconds_until_change(self, now: dt.datetime) -> float | None:
         """Seconds until sleep starts or ends (None: no sleep times), so an entry stops in time."""
-        if not (self.sleeps and self.sleep_from and self.sleep_to):
-            return None
+        if not (self.sleeps and self.sleep_from and self.sleep_to) or not timesync.confirmed():
+            return None   # (no clock yet: nothing to cut short for; the player looks again the moment it is set)
         mark = dt.time.fromisoformat(self.sleep_to if self.asleep(now) else self.sleep_from)
         if now.tzinfo is None:
             when = dt.datetime.combine(now.date(), mark)
@@ -291,6 +300,8 @@ class Schedule:
             asleep = self.asleep(now)
         if asleep and self.sleep_brightness is not None:
             return self.sleep_brightness
+        if not asleep and self.dims_unset() and not timesync.confirmed():   # the time not set: night brightness, never
+            return self.sleep_brightness if self.sleep_brightness else UNSET_LEAST   # dark (the hub says why)
         if self.daylight is None:
             return self.day_brightness
         try:

@@ -17,7 +17,9 @@ puts a second, fresh code on the panel, with that device's name ("REMOVE? Alex's
 typed in by the same browser, that device goes and the new one is paired in one write (``replace``). A wrong code
 removes nothing and counts against the address as a wrong PIN does; CODE_GUESSES wrong ones void the code. One such
 ticket at a time: a newer right PIN at a full Matrix ends the older one, so two new browsers can never both get in
-past the limit or remove two devices.
+past the limit or remove two devices. A paired browser asking for the PIN, or removing that device in Settings, ends it
+too. The right PIN at a full Matrix pairs nobody, so that showing counts as one nobody paired from (REST_SECONDS):
+only a completed removal resets the wait.
 """
 from __future__ import annotations
 
@@ -84,6 +86,10 @@ class Full(PermissionError):
         self.offer, self.ticket = offer, ticket
 
 
+class CodeShowing(PermissionError):
+    """A browser that isn't paired asked for the PIN while a code to remove a device is on the panel."""
+
+
 class Pairing:
     def __init__(self, path: Path, clock=time.time):
         self.path, self.clock = Path(path), clock
@@ -129,9 +135,18 @@ class Pairing:
         """Put a PIN on the panel for PIN_SECONDS. A fresh PIN each time it appears; pressing
         again while it's up just keeps it there (to PIN_MOST in all), so nobody can swap it under
         someone typing. Returns 0, or the seconds a browser that isn't ``paired`` must wait first:
-        the panel isn't anyone's to cover for as long as they like."""
+        the panel isn't anyone's to cover for as long as they like.
+
+        While a code to remove a device is up (``show_code``), a browser that isn't paired is refused (CodeShowing); a
+        paired one ends that removal (its code and ticket) and the PIN shows: the panel never shows both at once."""
         with self._lock:
             now = self.clock()
+            if self.swap is not None:
+                if self.swap["code"] and now < self.swap["code_until"] and not paired:
+                    raise CodeShowing("The panel is showing a code for removing a device just now. Try again in a couple of minutes.")
+                if paired:
+                    self.swap = None
+                    log.info("a paired browser asked for the PIN: the pending device removal ended")
             if not self.showing:
                 if self.showing_until:                       # the last showing ran out with nobody pairing
                     ended = self.showing_until
@@ -209,8 +224,10 @@ class Pairing:
         self.swap = {"hash": _hash(ticket), "until": now + SWAP_SECONDS, "target": target["id"], "target_name": target["name"],
                      "name": (name or "Browser").strip()[:40], "code": None, "code_until": 0.0, "shows": 0, "guessed": 0}
         self.wrong.pop(who, None)
-        self.pin, self.showing_until, self.guessed = self._new_pin(), 0.0, 0   # (someone is at the panel: as a pairing)
-        self.wasted, self.rest_until = 0, 0.0
+        # The PIN is used up and leaves the panel, but nobody was paired: the showing ends now and counts as one nobody
+        # paired from, so a browser typing the right PIN again and again still meets REST_SECONDS, doubling. Only a
+        # completed removal (``replace``) resets that, as a pairing does.
+        self.pin, self.showing_until, self.guessed = self._new_pin(), now, 0
         offer = {"name": target["name"], "paired": target["paired"], "seen": target["seen"]}
         return Full(f"This Matrix already has {MAX_DEVICES} paired devices.", offer, ticket)
 
@@ -244,11 +261,13 @@ class Pairing:
             if swap["shows"] >= CODE_SHOWS:
                 self.swap = None
                 raise PermissionError(f"That's {CODE_SHOWS} codes shown already. Start again with a new PIN.")
+            if swap["until"] - now < CODE_SECONDS:   # (a code never outlives the ticket: its cookie is gone by then)
+                self.swap = None
+                raise PermissionError("There isn't time left for a new code. Start again with a new PIN.")
             code = self._new_pin()
             while code == self.pin:   # (never the PIN: one can't be typed for the other)
                 code = self._new_pin()
             swap.update(code=code, code_until=now + CODE_SECONDS, guessed=0, shows=swap["shows"] + 1)
-            swap["until"] = max(swap["until"], swap["code_until"])
             return float(CODE_SECONDS)
 
     def cancel_swap(self, ticket) -> bool:
@@ -307,6 +326,7 @@ class Pairing:
             self._save(devices)   # (one write: the old device gone and the new one in, or, if it fails, neither)
             self.swap = None      # used: never good again
             self.wrong.pop(who, None)
+            self.showing_until, self.wasted, self.rest_until = 0.0, 0, 0.0   # (someone paired: as ``pair`` does)
             return token, removed
 
     def check(self, token: str | None) -> dict | None:
@@ -331,12 +351,16 @@ class Pairing:
             return device
 
     def remove(self, device_id: str) -> bool:
+        """Unpair ``device_id``. A pending removal of that same device (``Full``) ends with it: its code leaves the
+        panel and its ticket is no good (there is room now; the new browser pairs with a fresh PIN)."""
         with self._lock:
             devices = self.devices()
             kept = [d for d in devices if d["id"] != device_id]
             if len(kept) == len(devices):
                 return False
             self._save(kept)
+            if self.swap is not None and self.swap["target"] == device_id:
+                self.swap = None
             return True
 
     # -- other Matrixes in the household (bongo/playdates.py) -------------------------------

@@ -14,6 +14,16 @@ has closed (or someone using it turned offline mode off) a short message shows f
 While it tries a network from the setup page: ``TRYING`` and the network's name. After a failed try
 the words view says ``NOT JOINED, SEE PHONE`` first (the setup page says why).
 
+When setup Wi-Fi can't open (``Status.problem``), it says so until the Matrix is online or setup opens, never in
+offline mode, in two views taking turns (``PROBLEM_SECONDS`` each), words only at every size (council, 8 Dec 2026):
+
+- no Wi-Fi adapter: ``NO WI-FI / ADAPTER``, then ``Restart the / Matrix`` on a board with Wi-Fi of its own (its own
+  has failed), else ``Plug in a / Wi-Fi adapter`` (one plugged in is used straight away: no restart);
+- setup Wi-Fi wouldn't start (twice in a row): ``CAN'T OPEN / SETUP WI-FI``, then ``TRYING AGAIN / in 0:42``
+  (net.SETUP_RETRY), ``now...`` while the try is under way.
+
+Those words are in bongo/notices.py, with every other word the Matrix says about itself.
+
 Like the address screen, it lays out on the frame it is given (already the safe area), and a line too
 long for its space holds, then scrolls a pixel at a time.
 """
@@ -23,9 +33,10 @@ import time
 
 from PIL import Image
 
-from bongo import net, netname
+from bongo import net, netname, notices
 
 VIEW_SECONDS = 10   # long enough for the hotspot's name to scroll past once on 64 px
+PROBLEM_SECONDS = 6   # each view of a "setup can't open" message
 BLUE, WARM, WHITE, RED = netname.NAME_COLOUR, netname.IP_COLOUR, (236, 238, 241), (255, 138, 146)
 
 
@@ -47,6 +58,8 @@ class SetupScreen:
 
     def _state(self):
         s = self.status()
+        if s is not None and s.problem and not s.offline and s.state not in ("setup", "joining"):
+            return ("problem", "no_adapter_onboard" if s.problem == "no_adapter" and s.onboard else s.problem)
         if s is not None and s.notice and self.clock() < s.notice_until and s.state != "joining":
             return ("notice", *s.notice)
         if s is None or s.state not in ("setup", "joining"):
@@ -70,6 +83,15 @@ class SetupScreen:
         w, h = frame.size
         img = Image.new("RGB", (w, h), netname.BG)
         t = now - self._since
+        if key[0] == "problem":
+            views = notices.PANEL[key[1]]
+            k = int(t // PROBLEM_SECONDS) % len(views)
+            left = max(0, int(self.status().retry_at - now + 0.999))
+            lines = notices.PANEL["setup_retrying"] if "{left}" in views[k][-1][0] and left == 0 else views[k]
+            self._lines(img, 0, w, [(text.format(left=f"{left // 60}:{left % 60:02d}"), colour,
+                                     text.format(left="0:00") if "{left}" in text else None)
+                                    for text, colour in lines], t % PROBLEM_SECONDS)
+            return img
         if key[0] == "notice":
             self._lines(img, 0, w, [(key[1], WHITE, None), (key[2], WARM, None), (key[3], BLUE, None)], t)
             return img

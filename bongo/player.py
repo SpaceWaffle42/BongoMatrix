@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from bongo import timesync
 from bongo.module import Context, Module, Style
 from bongo.playlists import MAIN, in_playlist, say_once
 
@@ -62,6 +63,25 @@ def busy(style) -> bool:
         return False
 
 
+def waits_for_clock(style) -> bool:
+    """A style that needs the time and can't show "--:--" itself (``Style.needs_clock``), while the Matrix's clock
+    isn't set (bongo/timesync.py): the panel shows the core's "time not set" screen in its place."""
+    try:
+        return getattr(style, "needs_clock", False) is True and not style.ctx.time_known()
+    except Exception:   # (can't tell: the style itself)
+        return False
+
+
+_not_set: list = []
+
+
+def not_set_frame(style, t: float):
+    from bongo.notset import NotSet
+    if not _not_set:
+        _not_set.append(NotSet(style.ctx.fonts))
+    return _not_set[0].frame(style.ctx.width, style.ctx.height, t)
+
+
 def staying(style) -> bool:
     """Whether a style says something is live just now, so it should keep the panel (``Style.stay``)."""
     try:
@@ -101,6 +121,7 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
     end = clock() + seconds
     hard = None if until is None else clock() + until
     style.stayed, style.kept, ticked = 0.0, False, None
+    clock_at, style.clock_cut = timesync.stamp(), False   # the time set (or jumping) cuts in: the hours are looked at again
     try:
         style.hand_over_at = style.ctx.now().timestamp() + seconds   # (Style.hand_over_at: nothing new started after this holds it up)
     except Exception:
@@ -125,6 +146,9 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
                 pass
         if hard is not None and clock() >= hard:
             break   # sleep starts or ends: paused, live or not, the player moves on to it
+        if timesync.stamp() != clock_at:
+            style.clock_cut = True
+            break   # the time is set now (or jumped): the sleep hours and brightness again, at once (a paused screen too)
         if clock() >= end and not held and not kept:
             if not (clock() < end + min(overrun, getattr(style, "most_overrun", overrun)) and busy(style)):
                 break   # (busy: a line is still scrolling, so it gets to finish)
@@ -149,7 +173,7 @@ def play_entry(style: Style, seconds: float, panel, stop: threading.Event | None
                 log.exception("%s: a press of %r failed", type(style).__name__, name)
             last = None
         if last is None or started - last_at >= frame_time - 1e-3:
-            last, last_at = style.render(now), started
+            last, last_at = not_set_frame(style, started) if waits_for_clock(style) else style.render(now), started
             if overlays:
                 last = overlays(last, now)
         frame = last
@@ -210,7 +234,7 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
         when it was cut). Not a fresh turn: a moment (BACK) and then only while it is still live, and all of it,
         the message's time too, is taken from its module's allowance."""
         shown = entry
-        cut[0] = False
+        cut[0] = clocked[0] = False
         if entry.module == "splash":  # a Splash item: the next file from the Splash pool
             entry = schedule.splash if schedule else None
             if entry is None:
@@ -267,6 +291,7 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
             elif getattr(style, "stayed", 0.0) > 0:
                 spent.append((time.monotonic(), style.stayed))
         cut[0] = bool(getattr(style, "kept", False))   # live, and still being kept, when something ended it
+        clocked[0] = bool(getattr(style, "clock_cut", False))   # ended as the time was set (``play_entry``)
         if frames:
             before[0] = style   # (one that skipped itself was never on the panel: the next carries on from the one before)
         if getattr(style, "nexted", False):
@@ -384,6 +409,7 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
 
     before = [None]   # the screen played last, for a screen that carries on from it (``Style.follow``)
     cut = [False]     # the screen just played was live and being kept (``Style.stay``) when something cut in on it
+    clocked = [False]   # the screen just played was cut short as the time was set (or jumped)
     given = [None]    # (place in ``day``, when it was cut): the live screen to give the panel back to after a message
     stays = getattr(live, "stays", None)   # module -> [(when, seconds kept)]: with ``live`` it outlasts a config save
     stays = {} if stays is None else stays
@@ -520,6 +546,9 @@ def play(playlist: list[Entry], modules: dict[str, Module], panel, ctx_factory=C
                   stay=not asleep and not hours, back=back)   # (live or not, no screen is kept in the sleep hours)
         if live and live.paused and not asleep:
             resume = index           # (the night may cut it short)
+        if clocked[0] and live and live.paused and not asleep and not live.pushes:
+            played -= 1              # the time set while paused: the same screen again, now by the hours
+            cursor = again = index
         if live and live.paused and live.pushes:   # a message cut in on the paused screen: come back to it after
             played -= 1
             if asleep:
