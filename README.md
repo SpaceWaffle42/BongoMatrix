@@ -78,6 +78,11 @@ dashboard.
    port stays taken after a few tries the display stops and systemd starts it again.
 7. **Open the dashboard.** The panel shows the Matrix's address. On the same Wi-Fi open `http://matrix.local` (it lists
    every Matrix on the network) or `http://<its name>.local`. If `.local` names don't work on your device, use the numbers the panel shows: `http://<IP address>:5000`. Then pair the browser with the PIN the panel shows.
+   Up to 8 phones and browsers can be paired (Settings → Paired devices lists them and removes one). When all 8
+   places are taken, the right PIN doesn't lock a new one out: it offers to remove the device used least recently
+   (its name, when it was paired and last seen are shown). Choose that and the panel shows a second code with
+   **REMOVE?** and that device's name; typing it on the same browser removes that device and pairs this one in one
+   go. Nothing is removed without that code.
 8. **Allow it to update itself** (optional, once):
 
    ```bash

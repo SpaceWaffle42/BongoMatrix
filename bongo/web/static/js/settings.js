@@ -1526,7 +1526,7 @@ function devicesCard() {
   };
   load();
   return h('section', { class: 'card stack', 'aria-label': 'Paired devices' },
-    h('div', null, h('h2', { class: 'h2' }, 'Paired devices'), h('p', { class: 'muted small flush' }, 'Browsers that can control this Matrix.')), list);
+    h('div', null, h('h2', { class: 'h2' }, 'Paired devices'), h('p', { class: 'muted small flush' }, 'Browsers that can control this Matrix, up to 8. When all 8 places are taken, a new browser can remove the one used least recently, confirmed with a code from the panel.')), list);
 }
 
 const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);

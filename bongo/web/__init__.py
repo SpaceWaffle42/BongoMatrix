@@ -33,6 +33,7 @@ from bongo import addons, events, media, pages, places, popups, private, standin
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
+from bongo.pairing import SWAP_SECONDS, Full
 from bongo.colourtest import ColourTest
 from bongo.player import Entry
 from bongo.schema import describe
@@ -42,6 +43,7 @@ ATTRIBUTION = Path(__file__).resolve().parents[2] / "resources" / "media" / "att
 ATTRIBUTION_FILES = ("openweather_logo.webp",)
 HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence")  # panel keys fixed until a restart
 COOKIE = "bongo_device"
+SWAP_COOKIE = "bongo_swap"   # a browser at a full Matrix making room for itself (bongo/pairing.py, Full): /api/pair only
 YEAR = 365 * 86400
 
 
@@ -325,6 +327,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if len(last_show) > 200:
                 last_show.clear()
             last_show[who] = now
+        if pairing.code_showing:   # (a code to remove a device is up: the PIN would sit under it)
+            abort(429, "The panel is showing a code for removing a device just now. Try again in a couple of minutes.")
         wait = pairing.show_pin(paired=paired)
         if wait:   # shown again and again with nobody pairing: the panel gets a rest (bongo/pairing.py)
             minutes = math.ceil(wait / 60)
@@ -337,11 +341,54 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         try:
             token = pairing.pair(str(data.get("pin", ""))[:12], str(data.get("name", "")), request.remote_addr or "",
                                  matrix=data.get("matrix") is True)
+        except Full as full:   # the right PIN, but no room: this browser may remove the device used least recently
+            response = jsonify(error=str(full), full=full.offer, seconds=SWAP_SECONDS)
+            response.set_cookie(SWAP_COOKIE, full.ticket, max_age=SWAP_SECONDS, httponly=True, samesite="Strict", path="/api/pair")
+            return response, 403
         except PermissionError as error:
             return jsonify(error=str(error)), 403
         response = jsonify(ok=True)
         response.set_cookie(COOKIE, token, max_age=YEAR, httponly=True, samesite="Strict")
         return response
+
+    # -- a full Matrix: remove the device used least recently, confirmed by a code on the panel (bongo/pairing.py) --
+    def swap_done(response):
+        response.delete_cookie(SWAP_COOKIE, path="/api/pair", httponly=True, samesite="Strict")
+        return response
+
+    @app.post("/api/pair/replace/show")
+    def pair_replace_show():
+        body()
+        try:
+            seconds = pairing.show_code(request.cookies.get(SWAP_COOKIE))
+        except PermissionError as error:
+            return jsonify(error=str(error)), 403
+        return jsonify(ok=True, seconds=round(seconds))
+
+    @app.post("/api/pair/replace")
+    def pair_replace():
+        data = body()
+        try:
+            token, removed = pairing.replace(str(data.get("code", ""))[:12], request.cookies.get(SWAP_COOKIE),
+                                             str(data.get("name", "")), request.remote_addr or "")
+        except PermissionError as error:
+            return jsonify(error=str(error)), 403
+        if removed:
+            unpaired(removed, "to make room for a new device")
+        response = jsonify(ok=True, removed=removed["name"] if removed else None)
+        response.set_cookie(COOKIE, token, max_age=YEAR, httponly=True, samesite="Strict")
+        return swap_done(response)
+
+    @app.post("/api/pair/replace/cancel")
+    def pair_replace_cancel():
+        body()
+        return swap_done(jsonify(ok=pairing.cancel_swap(request.cookies.get(SWAP_COOKIE))))
+
+    def unpaired(device: dict, why: str) -> None:
+        """A device was unpaired (Settings > Paired devices, or removed to make room): what it had open ends now."""
+        live.preview.unpaired(device["id"])   # (its Preview on the panel, if any, ends now: not 30 s from now)
+        pages.HUB.shut_device(device["id"])   # (and any module page it has open closes now)
+        logging.getLogger("bongo.pairing").info("unpaired %s %s", device.get("name") or "a device", why)
 
     @app.get("/api/pair/status")
     def pair_status():
@@ -2059,10 +2106,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         gone = next((d for d in pairing.devices() if d["id"] == device_id), None)
         if gone and gone.get("scope") == "matrix" and gone.get("peer") and playdates is not None:
             playdates.unlink(gone["peer"])   # another Matrix's: the playdate link goes with it (and it is told)
+        who = (pairing.check(request.cookies.get(COOKIE)) or {}).get("name")
         removed = pairing.remove(device_id)
         if removed:
-            live.preview.unpaired(device_id)   # (its Preview on the panel, if any, ends now: not 30 s from now)
-            pages.HUB.shut_device(device_id)   # (and any module page it has open closes now)
+            unpaired(gone or {"id": device_id}, f"by {who or 'a paired browser'}")
         return jsonify(ok=removed)
 
     @app.get("/api/logs")
