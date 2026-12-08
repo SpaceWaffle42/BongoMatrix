@@ -44,6 +44,9 @@ def now(home: dict | None) -> Weather:
     return Weather(kind, wind, reading.temp <= 0 and kind != "snow", reading.is_day)
 
 
+# the rows of the wind's streaks (up to six of them, in a gale): two near the top, the rest in the lower half
+STREAK_ROWS = tuple(2 + int(unit("wind", i, 0) * 9) + (18 if i % 2 else 0) for i in range(6))
+LOWEST_STREAK = max(STREAK_ROWS)                            # row 26: a panel this short or shorter squeezes them in
 RAIN, RAIN_TAIL, SNOW, MIST, STREAK, BOLT = (90, 150, 255), (44, 84, 170), (205, 220, 250), (112, 120, 134), (150, 160, 176), (250, 246, 205)
 
 
@@ -79,7 +82,9 @@ def draw(img, w: Weather, t: float, keep_out) -> None:
                     _put(img, x0 + j, y, MIST, keep_out)
     if w.wind:
         for i in range(2 + 2 * w.wind):                     # the wind itself: short, bright, quick streaks
-            y = 2 + int(unit("wind", i, 0) * 9) + (18 if i % 2 else 0)
+            y = STREAK_ROWS[i]
+            if H <= LOWEST_STREAK:                          # a panel too short for them: the same streaks, squeezed in
+                y = y * (H - 1) // LOWEST_STREAK
             x0 = (unit("wind", i, 1) * (W + 12) + t * (30 + 14 * unit("wind", i, 2))) % (W + 12) - 6
             for j in range(3):
                 if not any(img.getpixel((int(x0 - j) % W, y))):   # only in the open, never across the tree

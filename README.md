@@ -285,6 +285,13 @@ what the display is running now beside each field:
   panel on an Adafruit HAT/Bonnet, `adafruit-hat-pwm`, which needs the HAT's GPIO4–GPIO18 jumper soldered; without it use `adafruit-hat`). The whole display must be at least 32 wide and 16 high.
 * **Timing:** GPIO slowdown and a refresh limit. A slowdown that is too high refreshes slowly, which shows as flicker. If
   the flicker is uneven, try a refresh limit of 120 Hz, then lower.
+  For a brightness wobble on a slow Pi (a Pi Zero 2 W, say), try the refresh limit first. If that alone doesn't fix it,
+  there are three PWM settings, each empty (the panel driver's own value) unless you set one: **Colour depth** (1–11
+  bits, default 11) and **Dither** (0–2 bits, default 0) raise the refresh rate when you lower the bits or add dither,
+  with fewer shades and a slightly dimmer picture; a longer **Shortest pulse** (50–3000 ns, default 130) cuts ghosting
+  but refreshes more slowly. They can't blank the panel, so they don't ask to be kept, but too few bits or too long a
+  pulse can make the picture look wrong or flicker, and very few colour bits with a low brightness (at night, or dimmed
+  by Follow daylight) can make the panel look fully black: empty the field and restart to go back.
 * **Colour order:** the order your panel's red, green and blue are wired. Red, green and blue bars show on the panel while
   the box is open.
 

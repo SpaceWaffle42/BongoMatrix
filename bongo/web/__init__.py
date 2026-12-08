@@ -41,7 +41,8 @@ from bongo.schema import describe
 STATIC = Path(__file__).with_name("static")
 ATTRIBUTION = Path(__file__).resolve().parents[2] / "resources" / "media" / "attribution"
 ATTRIBUTION_FILES = ("openweather_logo.webp",)
-HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence")  # panel keys fixed until a restart
+HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence",
+            *cfg.PANEL_OPTIONAL)  # panel keys fixed until a restart
 COOKIE = "bongo_device"
 SWAP_COOKIE = "bongo_swap"   # a browser at a full Matrix making room for itself (bongo/pairing.py, Full): /api/pair only
 YEAR = 365 * 86400
@@ -1813,7 +1814,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             now = revisions(current)
 
             def same(key):   # the section already holds what this page sends: saving it replaces nothing of anyone's
-                if key in ("panel", "safe_area", "web") and isinstance(data[key], dict) and isinstance(current.get(key), dict):
+                if key == "panel" and isinstance(data[key], dict) and isinstance(current.get(key), dict):
+                    return cfg.merge_panel(current[key], data[key]) == current[key]
+                if key in ("safe_area", "web") and isinstance(data[key], dict) and isinstance(current.get(key), dict):
                     return {**current[key], **data[key]} == current[key]
                 return data[key] == current.get(key)
             changed = sorted(key for key in data if key in base and base[key] != now.get(key, "-") and not same(key))
@@ -1842,6 +1845,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         for key in ("panel", "safe_area", "web"):  # these merge key by key, so a page can send just one
             if isinstance(data.get(key), dict):
                 merged[key] = {**current[key], **data[key]}
+        if isinstance(data.get("panel"), dict):   # (a null for a PWM setting clears it: config.merge_panel)
+            merged["panel"] = cfg.merge_panel(current["panel"], data["panel"])
         # only problems this save brings in block it: something already wrong elsewhere in the
         # saved config (fix it on its own page) mustn't stop you saving, say, the safe area
         before = set(cfg.validate(current, modules))
