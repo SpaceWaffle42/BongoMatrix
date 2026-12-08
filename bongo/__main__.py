@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 import time
+from pathlib import Path
 
 
 def rescue(error: Exception, argv: list[str] | None = None) -> int:
@@ -47,7 +48,9 @@ def rescue(error: Exception, argv: list[str] | None = None) -> int:
 
 try:
     from bongo import config as cfg
+    from bongo import crashloop
     from bongo.fade import Fader
+    from bongo.notices import PANEL, power_cut
     from bongo.module import Context
     from bongo.panel import RecordingPanel
     from bongo.registry import discover
@@ -194,6 +197,7 @@ def _hardware(config):
     try:
         return HardwarePanel(**config["panel"])
     except PanelBusy as error:
+        crashloop.take_back()   # (another program has the panel: not this start failing)
         sys.exit(f"bongo: {error}")
 
 
@@ -236,17 +240,18 @@ def sleeping_now(config_path) -> bool:
 
 
 def notice_after_boot(live, wait: float = 300.0, sleep=time.sleep, clock=time.monotonic, asleep=lambda: False,
-                      recheck: float = 60.0) -> None:
+                      recheck: float = 60.0, text: str = PANEL["back"]) -> None:
     """Settings > Device, "Say when it comes back after losing power": "Back after a power cut" for 10 s, once the
     boot screen has had its turn (it always plays first), or after ``wait`` seconds whatever is on. In the sleep hours
-    (``asleep()``) it waits for them to end first, and then shows once: it would light the panel at full brightness."""
-    from bongo.player import Entry
+    (``asleep()``) it waits for them to end first, and then shows once: it would light the panel at full brightness.
+    ``text``: what it says (a safe start says "Safe start" the same way: bongo/crashloop.py)."""
+    from bongo.health import line
     start = clock()
     while live.index is None and clock() - start < wait:
         sleep(1)
     while asleep():
         sleep(recheck)
-    live.push(Entry(module="text", style="static", seconds=10, settings={"text": "Back after a power cut"}))
+    live.push(line(text))
 
 
 def start_with_guard(config: dict, guard) -> None:
@@ -301,8 +306,11 @@ def keep_playing(config: dict, path, modules, live, play_config, wait: float = 1
         first = False
         if not live.reload.is_set() and good is config:
             continue                  # (started again after a problem, not a new save)
+        asked = live.reload.is_set()
         live.reload.clear()
         live.skip.clear()
+        if not crashloop.reloaded(Path(path).parent, Path(path), asked):
+            continue   # a safe start whose settings are unchanged keeps its own; nothing asked: the same config again
         config = cfg.load(path)
         tidy_config(config, modules, path)
         logging.info("config reloaded")
@@ -356,6 +364,16 @@ def main(argv=None) -> int:
 
         from bongo import events
         started_how = events.start(pathlib.Path(args.config).parent)   # warnings kept on the card, and how the last run ended
+        from bongo.panel import panel_driver
+        if driver := panel_driver():   # (before its try is noted: a second `bongo run` by hand is no failed start)
+            sys.exit(f"bongo: the panel is already being driven by pid {driver}; stop it first (sudo systemctl stop bongo-matrix)")
+        import signal
+
+        safe_start = crashloop.begin(pathlib.Path(args.config).parent, pathlib.Path(args.config), events.boot_id())   # a try
+        # systemctl stop/restart (and updates, and Restart in the dashboard) send SIGTERM: once the panel is up a stop on
+        # purpose, before it how systemd ends a start that hangs; either way then treated like Ctrl+C, so the panel is
+        # cleared and exit handlers run (the hub says goodbye on mDNS)
+        signal.signal(signal.SIGTERM, crashloop.on_sigterm)
     modules = discover()
     if args.command == "run":
         from bongo import addons
@@ -466,9 +484,12 @@ def main(argv=None) -> int:
     from bongo.overlays import Overlays
     from bongo.player import play
 
-    config = cfg.load(args.config)
-    for note in tidy_config(config, modules, args.config):
-        logging.warning("old config: %s", note)
+    if safe_start:   # it kept failing to start: the defaults, with the device's own panel and network settings (bongo/crashloop.py)
+        config = crashloop.safe_config(Path(args.config))   # (never saved: the real config on disk is left as it is)
+    else:
+        config = cfg.load(args.config)
+        for note in tidy_config(config, modules, args.config):
+            logging.warning("old config: %s", note)
     try:
         from bongo import media
 
@@ -479,18 +500,14 @@ def main(argv=None) -> int:
     from bongo import panelguard
     guard = panelguard.Guard(args.config)
     panelguard.install(guard)
-    start_with_guard(config, guard)   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
+    if safe_start:
+        guard.safe_start(config["panel"])   # (a trial that was running is set aside, the saved config left alone)
+    else:
+        start_with_guard(config, guard)   # panel settings that haven't worked yet are a trial (bongo/panelguard.py)
     problems = cfg.validate(config, modules)
     for problem in problems:
         logging.error(problem)
-    import signal
-    # systemctl stop/restart (and updates) send SIGTERM: treat it like Ctrl+C, so the panel is cleared
-    # and exit handlers run (the hub says goodbye on mDNS, so another Matrix can take matrix.local)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
     live = Live()
-    from bongo.panel import panel_driver
-    if driver := panel_driver():   # before the dashboard starts: its port being taken would be the message otherwise
-        sys.exit(f"bongo: the panel is already being driven by pid {driver}; stop it first (sudo systemctl stop bongo-matrix)")
     try:   # (only now: a second `bongo run` has exited above, and mustn't delete the temp file of an upload in the running one)
         if swept := media.sweep_partial_uploads():
             logging.info("removed %d half-done upload(s) left by a power cut", swept)
@@ -507,7 +524,16 @@ def main(argv=None) -> int:
     _addons.repair()   # an install the power cut off (only now: a second `bongo run` has exited above, and mustn't undo a live install)
     from bongo import sdnotify
     sdnotify.notify("READY=1")   # systemd (Type=notify) counts the display started once its panel is up
+    crashloop.ready()            # ...and from now a SIGTERM is a stop on purpose (bongo/crashloop.py)
     guard.display_up()           # a panel settings trial asks "keep these?" from now (bongo/panelguard.py)
+    from bongo import health
+    crashloop.Healthy(Path(args.config).parent, live).start()   # up for a while from here, showing frames: this start worked
+    warnings_on = lambda: cfg.load(args.config).get("panel_status", True) is not False   # noqa: E731 - Settings > Device
+    monitor = health.start()   # power and heat, once a minute (not a Pi: it stops at once, without a word)
+    asleep = lambda: live.sleeping or sleeping_now(args.config)   # noqa: E731 - Sleep now, or the sleep hours
+    lines = health.PanelLines(monitor, live.push, enabled=warnings_on, asleep=asleep)
+    threading.Thread(target=lines.run, args=(threading.Event(),), daemon=True, name="health-panel").start()
+    health.cap_journal()       # the system journal never fills the card (only on a Pi, as root; from its next start)
     threading.Thread(target=guard.watch, args=(threading.Event(),), daemon=True, name="panel-guard").start()
     from bongo.sandbox import background
     background.attach(live, modules, lambda: cfg.load(Path(args.config)))   # the controls an imported module may use
@@ -525,15 +551,23 @@ def main(argv=None) -> int:
              place=cfg.safe_area(config).place, schedule=schedule, live=live,
              overlays=Overlays.from_config(config, modules, factory))
 
+    if safe_start and config.get("panel_status", True) is not False:   # "Safe start" once, after the boot screen
+        threading.Thread(target=notice_after_boot, args=(live,), daemon=True, name="safe-notice",
+                         kwargs={"asleep": asleep, "text": PANEL["safe"]}).start()
     if started_how == "power" and config.get("power_notice") is True:
-        threading.Thread(target=notice_after_boot, args=(live,), kwargs={"asleep": lambda: sleeping_now(args.config)},
-                         daemon=True, name="power-notice").start()
+        threading.Thread(target=notice_after_boot, args=(live,), daemon=True, name="power-notice",
+                         kwargs={"asleep": lambda: sleeping_now(args.config), "text": power_cut(cfg.safe_area(config).width)}).start()
     try:
         keep_playing(config, Path(args.config), modules, live, play_config)
     except KeyboardInterrupt:
+        crashloop.interrupted()   # (Ctrl+C takes its try back; SIGTERM has already decided)
         panel.clear()
     return 1 if problems else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:   # stopped while starting up: Ctrl+C takes its try back (bongo/crashloop.py)
+        crashloop.interrupted()
+        raise

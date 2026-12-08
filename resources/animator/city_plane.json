@@ -1,0 +1,4 @@
+{"format":"bongo-animation","version":1,"name":"city_plane","width":3,"height":1,"background":"#000000","loop":"loop","palette":["#8a2020","#f0f0f0","#ff4040"],"layers":[{"name":"Plane","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":150,"cels":["2 . 1"]},
+{"ms":850,"cels":["0 . 1"]}
+]}

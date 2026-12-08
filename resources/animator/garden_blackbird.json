@@ -1,0 +1,8 @@
+{"format":"bongo-animation","version":1,"name":"garden_blackbird","width":7,"height":5,"background":"#000000","loop":"loop","palette":["#4a4656","#6e6a7e","#d06a7a","#f0a020"],"layers":[{"name":"Blackbird","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":400,"cels":["4*. 2*1 4*. 1 2*0 3 . 2*1 3*0 . 1 0 . 1 0 5*. 3 3*."]},
+{"ms":400,"cels":["4*. 2*1 4*. 1 2*0 3 . 2*1 3*0 . 1 0 . 1 . 1 8*."]},
+{"ms":300,"cels":["11*. 2*1 2*. 3*1 2*0 2*1 0 . 1 2*0 3 3*. 3 3*."]},
+{"ms":300,"cels":["4*. 2*1 4*. 1 2*0 3 . 2*1 2*0 . 2 1 0 . 1 0 . 2 3*. 3 3*."]},
+{"ms":90,"cels":[". 1 3*. 1 3*. 3*1 0 3 2*. 1 2*0 3*. 1 12*."]},
+{"ms":90,"cels":["10*. 3*1 3 . 2*1 2*0 2*. 1 . 1 11*."]}
+]}

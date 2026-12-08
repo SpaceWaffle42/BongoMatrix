@@ -7,6 +7,7 @@ import { S, bus, onLeave, go, href, moduleById, moduleOff, styleOf, entryName, d
 import { nextStart, short, spoken, gapWarning, sleepTime, mins, hhmm } from './times.js';
 import { nearlyFull } from './storage.js';
 import { timeNote } from './timeset.js';
+import { noticeBoxes } from './notices.js';
 import { playlistPanel, tickFor, outOfSelected, playsNow, daysTag, nowCard, playlistsOn, selected, inPlaylist, matrixNow } from './schedules.js';
 import { dayOk, DAY_SHORT } from './schedulerules.js';
 import { ownPageOf } from './modpage.js';
@@ -136,6 +137,7 @@ export function render(view) {
   const playlist = renderPlaylist();
   const full = nearlyFull(S.state?.storage);   // (Settings > Device says it too; owners rarely open Settings)
   if (full) view.append(h('div', { class: 'note trouble', role: 'status' }, icon('warn'), h('span', null, full)));
+  view.append(...noticeBoxes(S.state?.notices, 'now'));   // safe start, a weak power supply, running hot: owners rarely open Logs
   const unset = timeNote(S.state?.time, S.state?.now);   // the Matrix's clock not set yet: "Set the time from this phone" (timeset.js)
   if (unset) view.append(unset);
   view.append(h('div', { class: 'now-grid now-top' }, hero, h('div', { class: 'side-col' }, nowCard(), quick, pushForm, upCard)), playlist.el);

@@ -1,8 +1,8 @@
 """The tree's year: where a day falls in its seasons, and what each leaf, blossom and apple looks like then.
 
-Season time ``f`` runs from 0 to 1 starting on the first day of spring: 1 March in the Northern hemisphere,
-1 September in the Southern. Every leaf has its own days to open, turn and fall (fixed for that leaf, from
-its place on the drawing), so the tree moves on a little every day and looks the same all day.
+Season time ``f`` (see ``seasonal.season``) runs from 0 to 1 starting on the first day of spring. Every leaf
+has its own days to open, turn and fall (fixed for that leaf, from its place on the drawing), so the tree moves
+on a little every day and looks the same all day.
 
 Summer is the colours the Leaves layer was drawn in. Its greens are ranked lightest to darkest into four
 tones, and every other season is drawn in that season's four tones, so the drawing's light and shade carry
@@ -10,40 +10,9 @@ through the whole year.
 """
 from __future__ import annotations
 
-import datetime as dt
 from dataclasses import dataclass, field
 
-from bongo import colours
-
-from ..common import unit
-
-SPRING_STARTS = {"north": (3, 1), "south": (9, 1)}
-
-
-def season_time(day: dt.date, hemisphere: str) -> float:
-    """0 on the first day of spring, 0.25 summer, 0.5 autumn, 0.75 winter, back to 0 a year later."""
-    month, first = SPRING_STARTS.get(hemisphere, SPRING_STARTS["north"])
-    start = dt.date(day.year, month, first)
-    if day < start:
-        start = dt.date(day.year - 1, month, first)
-    return ((day - start).days % 365) / 365
-
-
-def season_name(f: float) -> str:
-    return ("spring", "summer", "autumn", "winter")[min(3, int(f * 4))]
-
-
-def mix(a, b, k: float):
-    """``colours.mix`` of the first three channels, with ``k`` held to 0..1."""
-    return colours.mix(a[:3], b[:3], 0.0 if k < 0 else 1.0 if k > 1 else k)
-
-
-def dim(c, k: float):
-    return tuple(max(0, min(255, round(v * k))) for v in c)
-
-
-def ramp(*tones) -> tuple:
-    return tuple(colours.rgb(c) for c in tones)   # tone 1 (lit) to tone 4 (in shadow)
+from ..seasonal.season import dim, mix, ramp, season_name, season_time, tones, unit  # noqa: F401 (season_*: the tree reads them here)
 
 
 @dataclass(frozen=True)
@@ -75,13 +44,6 @@ SPECIES = {
                 ramp("#c87a3e", "#a45c2c", "#80441f", "#5c3016"), ramp("#a87c52", "#86623e", "#664a2e", "#48341f"))),
 }
 TREES = tuple(SPECIES)
-
-
-def tones(colours) -> dict:
-    """{colour: tone 1..4} for the colours a Leaves layer was drawn in: lightest first, in up to four bands."""
-    ranked = sorted(set(colours), key=lambda c: -(0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]))
-    n = len(ranked)
-    return {c: 1 + (k * 4 // n if n > 1 else 1) for k, c in enumerate(ranked)}
 
 
 @dataclass

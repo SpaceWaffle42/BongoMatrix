@@ -742,6 +742,15 @@ def dashboard_answers(port: int, host: str = LOCAL):
         return None
 
 
+def _fresh_start(data: Path) -> None:
+    """Before the display is restarted on another version: its start count (bongo/crashloop.py ``FILE``) goes, so the
+    version gets its own tries and a safe start of the one before doesn't carry over."""
+    try:
+        (data / "start-tries.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def healthy(port: int, seconds: float = HEALTH_SECONDS, check=dashboard_answers, sleep=time.sleep,
             hold: float = HEALTH_HOLD, need_frames: bool = True) -> bool:
     """True once the restarted display has run for ``hold`` seconds on end: the same run of it (not
@@ -752,7 +761,7 @@ def healthy(port: int, seconds: float = HEALTH_SECONDS, check=dashboard_answers,
         answer = check(port)
         if isinstance(answer, dict):
             fine = answer.get("panel") is True and isinstance(answer.get("quiet"), (int, float)) \
-                and answer["quiet"] < HEALTH_QUIET
+                and answer["quiet"] < HEALTH_QUIET and answer.get("safe_start") is not True   # (on the defaults: bongo/crashloop.py)
             if fine and need_frames and "frames" in answer:
                 # frames really shown, and lately: "quiet" alone stays low for 45 s after start-up with no frame
                 # at all, and for ever while the player waits, alive, with nothing it can play
@@ -953,6 +962,7 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             _install(old if new != old else head, new, repo, pip)
             report("restarting", "Restarting the display", data=data, current=new, previous=old)
             restarted = ran = True
+            _fresh_start(data)
             restart()
             if health():
                 _forget_staged(data)   # (staging.git itself stays: the next download fetches only what is new)
@@ -974,6 +984,7 @@ def apply(config: dict, repo: Path = REPO, data: Path = None, restart=restart_se
             log.info("couldn't put the old requirements back: %s", logged(error))
         if restarted:   # (the display never left the old code otherwise: nothing to restart)
             try:
+                _fresh_start(data)
                 restart()
             except Exception as error:
                 log.info("couldn't restart the display on the old version: %s", logged(error))

@@ -1,0 +1,6 @@
+{"format":"bongo-animation","version":1,"name":"garden_glowworm","width":3,"height":3,"background":"#000000","loop":"loop","palette":["#2a3a18","#5a7a30","#c8f080"],"layers":[{"name":"Glow","on":true,"opacity":1,"mode":"light","shared":false}],"frames":[
+{"ms":700,"cels":["4*. 0 4*."]},
+{"ms":300,"cels":[". 0 . 0 1 0 . 0 ."]},
+{"ms":900,"cels":[". 1 . 1 2 1 . 1 ."]},
+{"ms":300,"cels":[". 0 . 0 1 0 . 0 ."]}
+]}

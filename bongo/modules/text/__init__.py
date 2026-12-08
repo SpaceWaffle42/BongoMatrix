@@ -97,6 +97,10 @@ class Scroll(Scrolls, _Base):
 
 
 class Static(Scrolls, _Base):
+    # two_lines: a line too wide goes onto two lines in its own font before it is made smaller (the panel's status
+    # lines use it: "Running hot" on a 64 wide panel)
+    defaults = dict(two_lines=False)
+
     def _split(self, font, text):
         """Best two-line split at spaces (smallest widest line), or None if neither half fits."""
         words, best = text.split(), None
@@ -114,6 +118,9 @@ class Static(Scrolls, _Base):
         own = f(self.settings["font"])
         if own.width(readable(own, text)) <= w:
             return own, [readable(own, text)], False
+        if self.settings["two_lines"] and (lines := self._split(own, readable(own, text))) \
+                and len(lines) * pitch(own) - 1 <= self.ctx.height:   # (too short for two lines of it: smaller, as before)
+            return own, list(lines), True
         for name in FALLBACK[:2]:
             if f(name).width(readable(f(name), text)) <= w:
                 return f(name), [readable(f(name), text)], True
@@ -149,6 +156,8 @@ MODULE = Module(
         background_style="solid", y=None, align="center", uppercase=False,
     ),
     choices={"font": names(), "background_style": ["solid", "gradient"], "align": ["left", "center", "right"]},
+    notes={"two_lines": "When the text is too wide for the panel, it goes on two lines in its own font before it is "
+                        "made smaller (if two lines fit the panel's height)."},
     basic=("text", "colour", "align"),
     limits={"speed": (1, 200), "gap": (0, 256), "y": (-64, 256), "times_to_scroll": (1, 10)},
 )

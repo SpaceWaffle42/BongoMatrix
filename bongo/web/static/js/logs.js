@@ -3,6 +3,7 @@ import { get } from './api.js';
 import { h, icon, copyText, clockSec, clock, uptime, store } from './ui.js';
 import { S, bus, onLeave } from './app.js';
 import { lastStartBox } from './storage.js';
+import { noticeBoxes } from './notices.js';
 
 const LEVELS = [['ERROR', 'Errors'], ['WARNING', 'Warnings'], ['INFO', 'Info'], ['DEBUG', 'Debug']];
 const MAX = 2000;
@@ -28,6 +29,7 @@ export function render(view) {
       h('a', { class: 'btn', href: '/api/logs/download', download: '' }, 'Download logs')),
       h('p', { class: 'muted small flush' }, "Download logs saves one text file: this start's log, plus the warnings and errors kept on the card "
         + 'from earlier starts. Send it to whoever looks after your Matrix. It never holds passwords, keys or calendar links.')),
+    ...noticeBoxes(S.state?.notices, 'logs'),
     ...[lastStartBox(S.state?.last_start)].filter(Boolean),
     h('section', { class: 'card log-summary', 'aria-label': 'Last hour at a glance' },
       h('div', { class: 'row gap-l wrap' },

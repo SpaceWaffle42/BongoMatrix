@@ -31,6 +31,18 @@ WEATHER_SCREENS = ("overview", "forecast", "ticker")
 TREE = re.compile(r"tree_(apple|oak|robin|firefly|butterfly_(?:brimstone|orange_tip|common_blue|peacock|admiral))")   # the Seasonal tree clock's drawings
 TREE_VISITOR = {"robin": "robin", "firefly": "fireflies"}
 TREE_MOMENT = {None: (7, 15, 12), "robin": (1, 15, 12), "butterfly": (5, 20, 14), "fireflies": (7, 5, 23)}   # month, day, hour
+GARDEN = re.compile(r"garden_(scene|plants|bee|blackbird|hedgehog|snail|glowworm)")   # the Seasonal garden clock's drawings
+GARDEN_VISITOR = {"bee": "bees", "blackbird": "blackbird", "hedgehog": "hedgehog", "snail": "snail", "glowworm": "glowworms"}
+GARDEN_MOMENT = {None: (6, 20, 12), "bees": (6, 20, 13), "blackbird": (4, 10, 10), "hedgehog": (7, 1, 23), "snail": (5, 5, 10),
+                 "glowworms": (6, 20, 23)}
+LAKE = re.compile(r"(?:lake_(scene|drake|hen|duckling|heron|dragonfly)|seasonal_(bat))")   # the Seasonal lake clock's drawings
+LAKE_VISITOR = {"drake": "ducks", "hen": "ducks", "duckling": "brood", "heron": "heron", "dragonfly": "dragonfly", "bat": "bats"}
+LAKE_MOMENT = {None: (7, 1, 12), "ducks": (4, 10, 10), "brood": (5, 1, 10), "heron": (9, 5, 11), "dragonfly": (7, 10, 14),
+               "bats": (6, 20, 21)}
+CITY = re.compile(r"city_(scene|car|bus|cyclist|pigeon|plane|gull)")   # the Seasonal city clock's drawings (and the bat)
+CITY_VISITOR = {"pigeon": "pigeons", "plane": "plane", "gull": "gull", "car": "car", "bus": "bus", "cyclist": "cyclist"}
+CITY_MOMENT = {None: (12, 8, 18), "pigeons": (4, 10, 11), "plane": (9, 9, 23), "gull": (1, 15, 12), "car": (12, 8, 12),
+               "bus": (12, 8, 12), "cyclist": (6, 8, 12)}   # month, day (the next weekday), hour
 
 
 class Unknown(LookupError):
@@ -58,14 +70,32 @@ def built_in(name: str) -> sprites.Sprite:
 
 
 def kind(name: str) -> str | None:
-    """Which family of screens draws this sprite: "icon", "weather", "tree", or None (the logo and anything else a
-    screen doesn't replace with a saved drawing)."""
+    """Which family of screens draws this sprite: "icon", "weather", "tree", "garden", "lake" (the shared bat too: the
+    lake's and the city's screens), "city", or None (the logo and anything else a screen doesn't replace with a saved
+    drawing)."""
     stem = animator.clean_project_name(name)
     if stem.startswith("icon_") and stem[5:] in icons.ICONS:
         return "icon"
     if TREE.fullmatch(stem):
         return "tree"
+    if GARDEN.fullmatch(stem):
+        return "garden"
+    if LAKE.fullmatch(stem):
+        return "lake"
+    if CITY.fullmatch(stem):
+        return "city"
     return "weather" if WEATHER.fullmatch(stem) else None
+
+
+def _seasonal(look: str, visitor: str | None, moment: tuple, now: dt.datetime, **settings):
+    """A Seasonal clock scene on a day and at an hour (``moment``: month, day, hour) that show a drawing, with
+    ``visitor`` (if any) always there."""
+    month, day_, hour = moment
+
+    def draw(style, at):
+        style.show_off = visitor
+        return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
+    return "clock", (look,), {**settings, "hemisphere": "north"}, draw
 
 
 def _stage(name: str, kind_: str, now: dt.datetime):
@@ -75,15 +105,25 @@ def _stage(name: str, kind_: str, now: dt.datetime):
         event = {"title": icons.label(icon), "date": (now.date() + dt.timedelta(days=9)).isoformat(), "repeat": "once", "icon": icon}
         settings = {"holidays": [], "events": [event], "icons": True, "linked_calendars": False}
         return "calendar", ICON_SCREENS, settings, lambda style, at: style.render(at)
-    if kind_ == "tree":   # the Seasonal tree clock on a day and at an hour that show this drawing (a visitor: always there)
+    if kind_ == "tree":
         what = TREE.fullmatch(name)[1]
         visitor = f"butterfly:{what[10:]}:chase" if what.startswith("butterfly_") else TREE_VISITOR.get(what)
-        month, day_, hour = TREE_MOMENT[visitor and visitor.split(":")[0]]
-
-        def draw(style, at):
-            style.show_off = visitor
-            return style.render(dt.datetime(at.year, month, day_, hour, tzinfo=at.tzinfo) + (at - now))
-        return "clock", ("tree",), {"tree": what if what in ("apple", "oak") else "apple", "hemisphere": "north"}, draw
+        return _seasonal("tree", visitor, TREE_MOMENT[visitor and visitor.split(":")[0]], now,
+                         tree=what if what in ("apple", "oak") else "apple")
+    if kind_ == "garden":
+        visitor = GARDEN_VISITOR.get(GARDEN.fullmatch(name)[1])
+        return _seasonal("garden", visitor, GARDEN_MOMENT[visitor], now)
+    if kind_ == "lake":
+        m = LAKE.fullmatch(name)
+        visitor = LAKE_VISITOR.get(m[1] or m[2])
+        module, looks, settings, draw = _seasonal("lake", visitor, LAKE_MOMENT[visitor], now)
+        return module, looks + (("city",) if m[2] else ()), settings, draw   # the shared bat: over the city too
+    if kind_ == "city":     # the Seasonal city on a weekday at an hour that shows this drawing (a visitor or a vehicle:
+        visitor = CITY_VISITOR.get(CITY.fullmatch(name)[1])                 # always there)
+        month, day_, hour = CITY_MOMENT[visitor]
+        day = dt.date(now.year, month, day_)
+        day += dt.timedelta(days=7 - day.weekday() if day.weekday() >= 5 else 0)
+        return _seasonal("city", visitor, (day.month, day.day, hour), now)
     match = WEATHER.fullmatch(name)
     code, day = CODES[match[1]], match[2] is None
     here = now.replace(tzinfo=None)
