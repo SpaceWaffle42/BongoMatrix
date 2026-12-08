@@ -30,6 +30,8 @@ from werkzeug.exceptions import HTTPException
 from bongo import version_label
 from bongo import animator, config as cfg, logo, net, netname, pets, sprite_preview, update
 from bongo import addons, events, media, pages, places, popups, private, standins, notices, timesync
+from bongo import crashloop
+from bongo import health as pi_health   # (not "health": the dashboard has its own /api/health)
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
@@ -233,7 +235,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     render_lock = threading.Lock()  # preview styles are cached and keep state between frames
     save_lock = threading.Lock()    # read, change and write the config one save at a time, so none is lost
     # the panel driver reads these once when it starts; a saved change waits for a restart
-    running_panel = dict(cfg.load(config_path)["panel"])
+    # (a safe start drives the panel settings that last worked: bongo/crashloop.py)
+    running_panel = dict((crashloop.safe_config(config_path) if crashloop.current() else cfg.load(config_path))["panel"])
 
     def restart_needed(config) -> bool:
         same = {"rgb_sequence": "RGB"}   # (what a config that never set it runs with)
@@ -410,8 +413,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
 
     @app.get("/api/health")
     def health():
-        # asked by the updater on this device after it restarts the display; nothing private in it
-        return jsonify(live.health())
+        # asked by the updater on this device after it restarts the display; nothing private in it. A safe start
+        # (bongo/crashloop.py) is not a good start: a new version that only runs on the defaults is rolled back
+        return jsonify({**live.health(), "safe_start": crashloop.current() is not None})
 
     def live_status(config) -> dict:
         """``live.status()`` and ``brightness_ends``: when a brightness set by hand ends, by the Matrix's own clock
@@ -440,9 +444,15 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                        pet_kinds=pets.kinds(), network=network_info(config), trouble=troubles(),
                        # the SD card's space and how this start came about (Settings > Device, Logs, Now)
                        storage=card_space(), last_start=events.summary(Path(config_path).parent),
+                       # safe start (bongo/crashloop.py), power and heat (bongo/health.py): their notes, words from bongo/notices.py
+                       **resilience(),
                        # {"sleep" | "brightness": a module's name}: the one in force now was set by that module
                        set_by=background.CONTROLS.set_by() if background.CONTROLS else {},
                        time=timesync.CLOCK.state())   # whether the Matrix's clock is set (Now: "Set the time from this phone")
+
+    def resilience() -> dict:
+        return {"notices": notices.dashboard(crashloop.current(), pi_health.status()),
+                "status_switch": {"label": notices.SWITCH_LABEL, "help": notices.SWITCH_HELP}}
 
     def dimmed_unset(config) -> bool:
         """The clock isn't set and the brightness goes by the time: the panel runs dimmed (bongo/schedule.py)."""
@@ -484,10 +494,11 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         if network is not None and network.status.state in ("connecting", "setup", "joining"):
             warnings.append({"connecting": "Looking for its Wi-Fi", "setup": "Wi-Fi setup is open",
                              "joining": "Joining a Wi-Fi network"}[network.status.state])
+        warnings += notices.hub(crashloop.current())   # a safe start (power and heat stay on its own pages)
         picture = config["web"].get("hub_picture", True) is not False
         if picture and live.frame_png(public=True) is None:
             warnings.append("No picture yet")
-        if dimmed_unset(config):
+        if not crashloop.current() and dimmed_unset(config):   # (a safe start runs at 80, not dimmed)
             warnings.append(notices.DASHBOARD["hub_dimmed"])
         return jsonify(id=netname.mac_suffix(), name=config.get("name") or netname.DEFAULT_NAME, version=__version__, label=version_label(update.source(config)[1]),
                        **software(config),   # which build, and whether a newer one is ready: for the hub's Update… button
@@ -2225,6 +2236,21 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     timesync.register(app, body)   # Now > "Set the time from this phone" (bongo/timesync.py)
 
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
+    @app.post("/api/safe-start/leave")
+    def safe_start_leave():
+        """"Use my settings again": a safe start ends and the display restarts on the saved settings (what is read once at
+        start, the panel and the network, is tried too). Where it can't restart itself it reloads the playlist in place."""
+        from bongo import power
+        if crashloop.current() is None:
+            return jsonify(ok=False, error=notices.SAFE_NOT_ON), 409
+        if not crashloop.leave(data_dir, "asked"):
+            return jsonify(ok=False, error=notices.SAFE_CANT_LEAVE), 500
+        if power.available() and not power.pending():
+            power.restart("display", notices.LOG["restart_for_settings"])
+            return jsonify(ok=True)
+        live.apply_config()
+        return jsonify(ok=True, restart_needed=restart_needed(load()))
+
     @app.post("/api/restart")
     def restart_now():
         from bongo import power

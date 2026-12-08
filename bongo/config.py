@@ -46,6 +46,9 @@ DEFAULTS = {
     # Settings > Device: "Back after a power cut" on the panel for 10 s when the Matrix starts again after being
     # switched off without shutting down. Off: a Matrix switched off at the wall nightly would say it every morning
     "power_notice": False,
+    # Settings > Device, "Show warnings on the panel": "Safe start", "Power too weak", "Running hot" for 10 s on the panel
+    # (bongo/crashloop.py, bongo/health.py). The dashboard and Logs say them either way
+    "panel_status": True,
     # Settings > Device > Hardware (design: hardware-scoping.md section 7): experimental, untested on real hardware, for
     # imported modules only. Off: no helper, no hardware module imported, nothing scanned (see hardware_enabled).
     # Only ``enabled`` for now; the rest of the Hardware box lives with the helper, never here.
@@ -177,7 +180,7 @@ def context_factory(config: dict):
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
-        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice", "hardware",
+        "wifi_country", "wifi_adapter", "offline_mode", "offline_retry", "wifi_once", "auto_update", "modules_off", "calendar_colours", "settings_layout", "daylight", "power_notice", "panel_status", "hardware",
         "schedules", "playlists", "play_now"}   # (Settings > Schedules: bongo/playlists.py)
 OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "enabled"}
 # limit_refresh: Hz the panel's refresh is held to (0: as fast as it goes). A slower Pi under load refreshes
@@ -558,6 +561,8 @@ def validate(config: dict, modules: dict[str, Module]) -> list[str]:
         problems.append("auto_update: true or false")
     if not isinstance(config.get("power_notice", False), bool):
         problems.append("power_notice: true or false")
+    if not isinstance(config.get("panel_status", True), bool):
+        problems.append("panel_status: true or false")
     hardware = config.get("hardware", {"enabled": False})
     if not isinstance(hardware, dict) or set(hardware) - {"enabled"} or not isinstance(hardware.get("enabled", False), bool):
         problems.append('hardware: {"enabled": true or false}')

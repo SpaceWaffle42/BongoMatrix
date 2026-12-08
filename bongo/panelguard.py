@@ -113,6 +113,18 @@ class Guard:
             if self.trial:
                 self.trial["until"] = self._up + KEEP_SECONDS
 
+    def safe_start(self, panel: dict) -> None:
+        """A safe start (bongo/crashloop.py) drives ``panel`` instead of the saved settings: a trial that was running is set
+        aside (its file goes, so its starts don't count; the saved config is left alone) and is tried again, from its first
+        start, once the safe start ends. What is driven now is what may be noted as having worked."""
+        with self._lock:
+            if self.trial or (self.data / TRIAL).exists():
+                from bongo.notices import LOG
+                log.warning("%s", LOG["trial_ended"])
+            _remove(self.data / TRIAL)
+            self.trial = None
+            self.running = snapshot(panel)
+
     # -- what happens next -------------------------------------------------------------------------------------
     def tick(self) -> None:
         """Once a second (see ``watch``): go back when a trial runs out, and note settings that have worked."""

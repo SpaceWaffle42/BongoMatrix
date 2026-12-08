@@ -84,10 +84,10 @@ class SetupScreen:
         img = Image.new("RGB", (w, h), netname.BG)
         t = now - self._since
         if key[0] == "problem":
-            views = notices.PANEL[key[1]]
+            views = notices.PANEL_LINES[key[1]]
             k = int(t // PROBLEM_SECONDS) % len(views)
             left = max(0, int(self.status().retry_at - now + 0.999))
-            lines = notices.PANEL["setup_retrying"] if "{left}" in views[k][-1][0] and left == 0 else views[k]
+            lines = notices.PANEL_LINES["setup_retrying"] if "{left}" in views[k][-1][0] and left == 0 else views[k]
             self._lines(img, 0, w, [(text.format(left=f"{left // 60}:{left % 60:02d}"), colour,
                                      text.format(left="0:00") if "{left}" in text else None)
                                     for text, colour in lines], t % PROBLEM_SECONDS)
