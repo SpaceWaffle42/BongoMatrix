@@ -40,7 +40,7 @@ MODULE = Module(
     migrate=lava_migrate,
     choice_names={"tree": {"labels": {"apple": "Apple tree", "oak": "Oak"}},
                   "hemisphere": {"labels": {"auto": "From the Matrix's location", "north": "Northern", "south": "Southern"}},
-                  "time_place": {"labels": {"sides": "Either side of the tree", "corners": "Small, in the top corners"}}},
+                  "time_place": {"labels": {"sides": "Either side of the scene", "corners": "Small, in the top corners"}}},
     marks={"transition_seconds": [[0, "Cut"], [2.5, "Default"]]},   # (Lava: dragging near one snaps to it)
     notes={"transition_seconds": "When a Lava screen plays back to back, how long its colours take to glide into "
                                  "the next one's. 0: a straight cut."},

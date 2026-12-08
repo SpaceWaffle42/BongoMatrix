@@ -1,6 +1,6 @@
-"""The weather on the tree: what the last cached OpenWeather reading says, and the rain, snow, fog, wind and
+"""The weather in a Seasonal scene: what the last cached OpenWeather reading says, and the rain, snow, fog, wind and
 lightning drawn over the picture. Nothing is fetched here: a Weather screen for the same place keeps the
-reading fresh, and without one (or without an API key) the tree follows the season alone."""
+reading fresh, and without one (or without an API key) a scene follows the season alone."""
 from __future__ import annotations
 
 import math
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from bongo.modules.weather import data
 from bongo.modules.weather.look import condition
 
-from .year import mix, unit
+from .season import mix, unit
 
 WINDY, GALE = 8.0, 14.0     # m/s: leaves stir; leaves fly and the strands of rain lean
 
@@ -40,8 +40,10 @@ def now(home: dict | None) -> Weather:
     if reading is None:
         return CALM
     kind = condition(reading.code)
-    wind = 2 if reading.wind >= GALE else 1 if reading.wind >= WINDY else 0
-    return Weather(kind, wind, reading.temp <= 0 and kind != "snow", reading.is_day)
+    speed = reading.wind if isinstance(reading.wind, (int, float)) else 0          # not given: calm
+    wind = 2 if speed >= GALE else 1 if speed >= WINDY else 0
+    frost = isinstance(reading.temp, (int, float)) and reading.temp <= 0 and kind != "snow"   # not given: no frost
+    return Weather(kind, wind, frost, reading.is_day)
 
 
 # the rows of the wind's streaks (up to six of them, in a gale): two near the top, the rest in the lower half
@@ -87,9 +89,9 @@ def draw(img, w: Weather, t: float, keep_out) -> None:
                 y = y * (H - 1) // LOWEST_STREAK
             x0 = (unit("wind", i, 1) * (W + 12) + t * (30 + 14 * unit("wind", i, 2))) % (W + 12) - 6
             for j in range(3):
-                if not any(img.getpixel((int(x0 - j) % W, y))):   # only in the open, never across the tree
+                if not any(img.getpixel((int(x0 - j) % W, y))):   # only in the open, never across the scene
                     _put(img, x0 - j, y, mix((0, 0, 0), STREAK, 1 - j * 0.3), keep_out)
-    if strike(w, t) >= 0:                                   # a bolt in a top corner, above the time and clear of the tree
+    if strike(w, t) >= 0:                                   # a bolt in a top corner, above the time and clear of the scene
         side = int(t // 6.5) % 2
         x0 = 5 if side == 0 else W - 7
         for dx, dy in ((0, 0), (1, 1), (1, 2), (0, 3), (-1, 4), (0, 5), (1, 6), (2, 7)):
