@@ -9,7 +9,7 @@ import { placePicker } from './editor.js';
 import { lookEditor, keepState, comingUpCard, icons, NAMES as COLOUR_NAMES } from './calendarlook.js';
 import { importBox, importedMore, addons, paintStatus } from './modimport.js';
 import { moduleCards } from './modsettings.js';
-import { pageOf, validPage } from './modpage.js';
+import { pageOf, validPage, ownPageOf } from './modpage.js';
 import { DEMO } from './api.js';
 import * as deeplink from './deeplink.js';
 import { brightnessBox } from './daylight.js';
@@ -616,8 +616,8 @@ function modulesCard() {
   /** An imported module's own page on the dashboard (bongo/pages.py: "abilities": "page"): "Open <title>". It goes
    *  to /m/<id>, which says so if the module is off. */
   const ownPage = (m, info) => {
-    const page = info?.page;
-    if (!m.imported || !page || typeof page.title !== 'string' || !/^\/m\/[a-z][a-z0-9_]{1,31}$/.test(page.path || '')) return null;
+    const page = ownPageOf(m, info?.page);
+    if (!page) return null;
     return h('div', { class: 'module-page row gap-s wrap' },
       h('a', { class: 'btn small-btn', href: href(page.path), 'data-route': page.path }, `Open ${page.title}`, icon('right')));
   };

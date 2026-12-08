@@ -757,7 +757,8 @@ class Recent(Style):
 ### A page on the dashboard (`page`), and the Matrix's address (`address`)
 
 Module API 3. A module can bring one page of its own to the dashboard: a drawing wall, a remote, a form. Paired
-phones and computers open it from **Open <title>** on the module's row in Settings > Modules, or at
+phones and computers open it from **Open <title>** on the module's row in Settings > Modules (also on the
+Now page while one of its screens is on the panel, and in the editor of each of its screens), or at
 `http://<your Matrix>/m/<module id>`; nobody else can. The page talks to your background task, and only to it.
 
 **Read this first: a page runs in the owner's browser, and can reach the internet from there.** The Matrix keeps

@@ -1120,9 +1120,17 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     @app.get("/api/modules")
     def module_list():
         from bongo import abilities
-        cards = {k for k, info in addons.installed().items() if abilities.has_card(info.get("abilities"))}   # (a card of its own in Settings)
+        have = addons.installed()
+        cards = {k for k, info in have.items() if abilities.has_card(info.get("abilities"))}   # (a card of its own in Settings)
+
+        def own_page(m) -> dict:
+            """Its own page on the dashboard (bongo/pages.py), for "Open <title>" on the Now page and in its screens' editor:
+            only one that may be shown (agreed to at install, and not refused), so never a link that leads to a refusal."""
+            info = have.get(m.id)
+            page = ((info or {}).get("abilities") or {}).get("page") if addons.is_imported(m) and isinstance(info, dict) else None
+            return {"page": {"title": page["title"], "path": f"/m/{m.id}"}} if page and not pages.refused(info) else {}
         return jsonify([{**describe(m), **({"imported": True} if addons.is_imported(m) else {}),
-                         **({"settings_card": True} if m.id in cards and addons.is_imported(m) else {})}
+                         **({"settings_card": True} if m.id in cards and addons.is_imported(m) else {}), **own_page(m)}
                         for m in list(modules.values())])   # (a copy: an install may change it meanwhile)
 
     # -- a module's shared secrets (Module.secrets; bongo/private.py): saved apart from the config, one value for

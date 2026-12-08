@@ -8,6 +8,11 @@ import { go, moduleById } from './app.js';
 const PAGE_SCRIPT = /^[a-z0-9_-]+\.js$/;
 export const validPage = (page) => !!page && typeof page.script === 'string' && PAGE_SCRIPT.test(page.script);
 
+/** An imported module's own page on the dashboard (/m/<id>; bongo/pages.py, "abilities": "page"), as the Matrix lists
+ *  it ({title, path}), or null. Settings › Modules and the Now page both link to it ("Open <title>") only when this says so. */
+const OWN_PAGE = /^\/m\/[a-z][a-z0-9_]{1,31}$/;
+export const ownPageOf = (m, page) => (m?.imported && page && typeof page.title === 'string' && OWN_PAGE.test(page.path || '') ? page : null);
+
 /** Where a module's settings page is. */
 export const pageOf = (id) => `/modules/${id}`;
 
