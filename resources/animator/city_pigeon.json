@@ -1,0 +1,6 @@
+{"format":"bongo-animation","version":1,"name":"city_pigeon","width":5,"height":4,"background":"#000000","loop":"loop","palette":["#5aa080","#6e6e7c","#9a9aa8","#e08a40"],"layers":[{"name":"Pigeon","on":true,"opacity":1,"mode":"normal","shared":false}],"frames":[
+{"ms":400,"cels":["3*. 2 3*. 2 0 3 4*2 2*. 2*1 2*."]},
+{"ms":300,"cels":["8*. 2 . 3*2 0 3 . 2*1 2*."]},
+{"ms":90,"cels":[". 2 5*. 2*2 . 3*2 0 3 5*."]},
+{"ms":90,"cels":["7*. 2*2 . 3*2 0 3 . 2 3*."]}
+]}
