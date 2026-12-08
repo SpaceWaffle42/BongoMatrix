@@ -9,7 +9,7 @@ import { placePicker } from './editor.js';
 import { lookEditor, keepState, comingUpCard, icons, NAMES as COLOUR_NAMES } from './calendarlook.js';
 import { importBox, importedMore, addons, paintStatus } from './modimport.js';
 import { moduleCards } from './modsettings.js';
-import { pageOf, validPage } from './modpage.js';
+import { pageOf, validPage, ownPageOf } from './modpage.js';
 import { DEMO } from './api.js';
 import * as deeplink from './deeplink.js';
 import { brightnessBox } from './daylight.js';
@@ -319,6 +319,9 @@ function deviceCard() {
 const PANEL_DEFAULTS = { rows: 32, cols: 64, chain_length: 1, parallel: 1, hardware_mapping: 'adafruit-hat-pwm', gpio_slowdown: 4, limit_refresh: 0, rgb_sequence: 'RGB' };
 const PANEL_RISK = { rows: 'Rows', cols: 'Columns', chain_length: 'Chained panels', parallel: 'Parallel chains', hardware_mapping: 'Hardware mapping' };
 const PANEL_RANGES = { rows: [8, 128], cols: [8, 256], chain_length: [1, 8], parallel: [1, 3] };
+// PWM (Advanced: panel > Timing): [label, lowest, highest, the panel library's own value]. Never in PANEL_DEFAULTS: empty
+// means unset, so the library's own value is used and nothing changes until one is set (bongo/config.py PANEL_OPTIONAL)
+const PANEL_PWM = { pwm_bits: ['Colour depth (bits)', 1, 11, 11], pwm_lsb_nanoseconds: ['Shortest pulse (ns)', 50, 3000, 130], pwm_dither_bits: ['Dither (bits)', 0, 2, 0] };
 const PANEL_MAPPINGS = ['adafruit-hat-pwm', 'adafruit-hat', 'regular', 'regular-pi1', 'classic', 'classic-pi1'];
 const panelLine = (o) => Object.entries(o || {}).map(([k, v]) => `${PANEL_RISK[k] || k} ${v}`).join(', ');
 const BOX = 'border:1px solid var(--amber);background:var(--amber-card);padding:12px 14px';
@@ -451,6 +454,11 @@ function advancedPanelBox() {
   const order = h('select', { class: 'input', id: 'set-colour-order' },
     ORDERS.map((v) => h('option', { value: v, selected: v === p.rgb_sequence ? '' : null }, v === 'RGB' ? 'RGB (normal)' : v)));
   const fields = { rows: number('rows', 'Rows'), cols: number('cols', 'Columns'), chain_length: number('chain_length', 'Chained panels'), parallel: number('parallel', 'Parallel chains') };
+  const unset = (key) => `not set (${PANEL_PWM[key][3]})`;   // what "Running now" says of a PWM setting left to the library
+  const pwm = Object.fromEntries(Object.entries(PANEL_PWM).map(([key, [, lo, hi, own]]) => [key,
+    h('input', { class: 'input', id: `set-${key}`, type: 'number', inputmode: 'numeric', min: lo, max: hi, step: 1, value: p[key] ?? '', placeholder: `Default (${own})` })]));
+  const pwmField = (key) => h('div', { class: 'field-col' }, h('label', { for: `set-${key}` }, PANEL_PWM[key][0]), pwm[key], show(key, p[key] ?? unset(key)));
+  const pwmValue = (key) => (pwm[key].value.trim() === '' ? null : Number(pwm[key].value));
   const input = (key) => fields[key].querySelector('input');
   const note = h('p', { class: 'small flush warn', role: 'status', hidden: true });
   const ask = h('div', { class: 'stack-s', style: BOX, role: 'alertdialog', 'aria-label': 'Change the panel size?', hidden: true });
@@ -476,7 +484,10 @@ function advancedPanelBox() {
   // what the display is really running (not just what is saved)
   get('/api/panel/guard').then((g) => {
     running = { ...running, ...(g.running || {}) };
-    for (const [key, el] of nowLines) el.querySelector('b').textContent = key === 'limit_refresh' && !running[key] ? 'none' : String(running[key]);
+    for (const [key, el] of nowLines) {
+      el.querySelector('b').textContent = key === 'limit_refresh' && !running[key] ? 'none' : key in PANEL_PWM && running[key] == null ? unset(key) : String(running[key]);
+    }
+    markChanged();
   }).catch(() => {});
 
   const read = () => {
@@ -489,6 +500,11 @@ function advancedPanelBox() {
     const hz = limit.value.trim() === '' ? 0 : Number(limit.value);
     if (!Number.isInteger(hz) || hz < 0 || hz > 1000) { toast('Refresh rate limit: a whole number from 0 to 1000 (0 or empty for no limit).', 'error'); limit.focus(); return null; }
     out.limit_refresh = hz;
+    for (const [key, [label, lo, hi]] of Object.entries(PANEL_PWM)) {   // empty: null, which clears it (the library's own value)
+      const n = pwmValue(key);
+      if (n !== null && (!Number.isInteger(n) || n < lo || n > hi)) { toast(`${label}: a whole number from ${lo} to ${hi}, or empty for the default.`, 'error'); pwm[key].focus(); return null; }
+      out[key] = n;
+    }
     if (out.cols * out.chain_length < 32 || out.rows * out.parallel < 16) { toast('The whole display must be at least 32 pixels wide and 16 high (columns x chained panels, rows x parallel chains).', 'error'); input('cols').focus(); return null; }
     return out;
   };
@@ -502,8 +518,9 @@ function advancedPanelBox() {
     const ok = await saveConfig({ panel: { ...was, ...want } }, 'Panel settings');
     save.disabled = false;
     if (!ok) return false;
+    for (const key of Object.keys(PANEL_PWM)) if (S.config.panel?.[key] == null) delete S.config.panel[key];   // (cleared: gone, as on the Matrix)
     if (timer) barsAsk(true);   // the bars again, as the panel is now (from main's colour-order box)
-    const pending = Object.keys(want).some((k) => want[k] !== (running[k] ?? PANEL_DEFAULTS[k]));
+    const pending = Object.keys(want).some((k) => (want[k] ?? null) !== (running[k] ?? PANEL_DEFAULTS[k] ?? null));
     if (restart) {
       note.className = 'small flush warn'; note.textContent = 'Saved. Restarting the display. This page reconnects when it is back, and then asks you to keep the new settings.'; note.hidden = false;
       try { await restartThenReload(); } catch (e) { note.className = 'small flush danger'; note.textContent = e.message; }
@@ -515,8 +532,9 @@ function advancedPanelBox() {
   const markChanged = () => {
     for (const key of Object.keys(PANEL_RANGES)) input(key).classList.toggle('changed', Number(input(key).value) !== Number(running[key]));
     mapping.classList.toggle('changed', mapping.value !== running.hardware_mapping);
+    for (const key of Object.keys(PANEL_PWM)) pwm[key].classList.toggle('changed', pwmValue(key) !== (running[key] ?? null));
   };
-  [...Object.keys(PANEL_RANGES).map(input), mapping].forEach((el) => el.addEventListener('input', markChanged));
+  [...Object.keys(PANEL_RANGES).map(input), mapping, ...Object.values(pwm)].forEach((el) => el.addEventListener('input', markChanged));
   save.onclick = () => {
     const want = read();
     if (!want) return;
@@ -537,6 +555,7 @@ function advancedPanelBox() {
   reset.onclick = () => {
     for (const key of Object.keys(PANEL_RANGES)) input(key).value = PANEL_DEFAULTS[key];
     mapping.value = PANEL_DEFAULTS.hardware_mapping; slow.value = String(PANEL_DEFAULTS.gpio_slowdown); limit.value = ''; order.value = PANEL_DEFAULTS.rgb_sequence;
+    for (const el of Object.values(pwm)) el.value = '';   // (empty: the library's own values)
     markChanged();
   };
   const group = (title, ...kids) => h('div', { class: 'stack-s' }, h('p', { class: 'small flush strong' }, title), ...kids);
@@ -551,7 +570,10 @@ function advancedPanelBox() {
         h('div', { class: 'row wrap', style: 'align-items:flex-start' },
           h('div', { class: 'field-col' }, h('label', { for: 'set-slowdown' }, 'GPIO slowdown'), slow, show('gpio_slowdown', p.gpio_slowdown)),
           h('div', { class: 'field-col' }, h('label', { for: 'set-refresh' }, 'Refresh rate limit (Hz)'), limit, show('limit_refresh', p.limit_refresh || 'none'))),
-        h('p', { class: 'muted tiny flush' }, 'Too high a slowdown refreshes slowly, which shows as flicker; too low shows garbage. Go down one step at a time. A refresh limit holds the panel to a steady rate: leave it empty for none, or try 120, then lower.')),
+        h('p', { class: 'muted tiny flush' }, 'Too high a slowdown refreshes slowly, which shows as flicker; too low shows garbage. Go down one step at a time. A refresh limit holds the panel to a steady rate: leave it empty for none, or try 120, then lower.'),
+        h('div', { class: 'row wrap', style: 'align-items:flex-start' }, ...Object.keys(PANEL_PWM).map(pwmField)),
+        h('p', { class: 'muted tiny flush' }, 'For a brightness wobble on a slow Pi (a Pi Zero 2 W, say). Try the refresh limit first; if that alone doesn\'t fix it: fewer colour bits, or Dither, raise the refresh rate, with fewer shades and a slightly dimmer picture; a longer shortest pulse cuts ghosting but refreshes more slowly. Leave a field empty for the default. Too few bits or too long a pulse can make the picture look wrong or flicker: empty the field and restart to go back.'),
+        h('p', { class: 'muted tiny flush warn' }, 'Very few colour bits with a low brightness (at night, or dimmed by Follow daylight) can make the panel look fully black: empty the field and restart to go back.')),
       group('Colour order',
         h('div', { class: 'row wrap' }, h('div', { class: 'field-col' }, h('label', { for: 'set-colour-order' }, 'Colour order'), order, show('rgb_sequence', p.rgb_sequence)), bars),
         h('p', { class: 'muted tiny flush' }, 'The bars show a red, a green and a blue one, left to right. If they come out in other colours, pick another order, save and restart, then look again. Most panels are RGB.')),
@@ -616,8 +638,8 @@ function modulesCard() {
   /** An imported module's own page on the dashboard (bongo/pages.py: "abilities": "page"): "Open <title>". It goes
    *  to /m/<id>, which says so if the module is off. */
   const ownPage = (m, info) => {
-    const page = info?.page;
-    if (!m.imported || !page || typeof page.title !== 'string' || !/^\/m\/[a-z][a-z0-9_]{1,31}$/.test(page.path || '')) return null;
+    const page = ownPageOf(m, info?.page);
+    if (!page) return null;
     return h('div', { class: 'module-page row gap-s wrap' },
       h('a', { class: 'btn small-btn', href: href(page.path), 'data-route': page.path }, `Open ${page.title}`, icon('right')));
   };
@@ -1526,7 +1548,7 @@ function devicesCard() {
   };
   load();
   return h('section', { class: 'card stack', 'aria-label': 'Paired devices' },
-    h('div', null, h('h2', { class: 'h2' }, 'Paired devices'), h('p', { class: 'muted small flush' }, 'Browsers that can control this Matrix.')), list);
+    h('div', null, h('h2', { class: 'h2' }, 'Paired devices'), h('p', { class: 'muted small flush' }, 'Browsers that can control this Matrix, up to 8. When all 8 places are taken, a new browser can remove the one used least recently, confirmed with a code from the panel.')), list);
 }
 
 const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);

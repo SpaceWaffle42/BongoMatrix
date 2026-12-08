@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from bongo.colours import rgb
 from bongo.module import Style
 
-from .common import HOURS, colon_on, digits, glow, hm, ink_box, tall
+from .common import HOURS, colon_on, digits, glow, hm, ink_box, tall, thick
 
 W, H = 64, 32
 
@@ -31,7 +31,8 @@ class Big(Style):
         d = ImageDraw.Draw(img)
         small = self.ctx.fonts("5x7")
         colour = rgb(self.settings["colour"])
-        hours, minutes = hm(now, self.settings["hours"]).split(":")
+        known = self.ctx.time_known()                       # (not set yet: --:--, no date line)
+        hours, minutes = hm(now, self.settings["hours"], known=known).split(":")
         colon_w = 6                                          # a 2 px colon with 2 px each side
         for name in (self.settings["font"], *self.SMALLER):   # the chosen font, or the biggest that fits
             big = self.ctx.fonts(name)
@@ -49,12 +50,12 @@ class Big(Style):
         date = now.strftime("%a %d %b").upper()
         if small.width(date) > w:
             small = self.ctx.fonts("tom-thumb")
-        dated = self.settings["show_date"] and y_top + height + 1 <= date_line - small.cap and small.width(date) <= w
+        dated = self.settings["show_date"] and known and y_top + height + 1 <= date_line - small.cap and small.width(date) <= w
         if not dated:
             y_top = (h - height) // 2
         baseline = y_top + (30 - top)
-        big.draw(img, x, baseline, hours, colour)
-        big.draw(img, x + wh + colon_w, baseline, minutes, colour)
+        thick(big, not known).draw(img, x, baseline, hours, colour)
+        thick(big, not known).draw(img, x + wh + colon_w, baseline, minutes, colour)
         if colon_on(now):
             cx = x + wh + colon_w // 2 - 1
             mid = y_top + height // 2
@@ -97,7 +98,10 @@ class Flip(Style):
         """A card: top half, a 1 px hinge, bottom half (27 rows); the digit split across the hinge."""
         if ch not in self.cards:
             face = Image.new("RGB", (self.wide, 2 * self.half), self.FACE)
-            if ch != " ":
+            if ch == "-":                                    # the time not set: a bar just above the hinge (a stretched
+                bar, inset = max(2, self.half // 6), max(2, self.wide // 4)   # "-" would be cut in two by it)
+                face.paste(self.INK, (inset, self.half - 2 - bar, self.wide - inset, self.half - 2))
+            elif ch != " ":
                 g = tall(self.ctx.fonts(self.digit[0]), ch, self.digit[1])
                 face.paste(self.INK, ((self.wide - g.width) // 2, (2 * self.half - g.height) // 2), g)
             for x in (0, self.wide - 1):                     # rounded corners
@@ -107,7 +111,7 @@ class Flip(Style):
         return self.cards[ch]
 
     def shown(self, now):
-        s = digits(now, self.settings["hours"])
+        s = digits(now, self.settings["hours"], known=self.ctx.time_known())
         return (" " + s[1:]) if self.settings["hours"] == "12" and s[0] == "0" else s   # 12-hour: a blank first card
 
     def render(self, now):
@@ -146,7 +150,7 @@ class Flip(Style):
         return img
 
 
-SEGMENTS = {"0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd",
+SEGMENTS = {"-": "g", "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd",
             "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg"}
 
 
@@ -178,7 +182,7 @@ class Seven(Style):
             for seg, box in segs.items():
                 d.rectangle(box, fill=on if ch != " " and seg in SEGMENTS[ch] else off)
 
-        s = digits(now, self.settings["hours"], seconds=True)
+        s = digits(now, self.settings["hours"], seconds=True, known=self.ctx.time_known())
         hours = s[1] if self.settings["hours"] == "12" and s[0] == "0" else s[:2]   # 12-hour: no leading zero
         big = [*hours, None, s[2], s[3]]
         DH = min(self.DH, H - 2 if H < self.DH + 2 else H)   # a safe area: shorter digits, then closer, then no seconds

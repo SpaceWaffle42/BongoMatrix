@@ -429,6 +429,53 @@ the branch isn't offered until it is tagged.** If the project stops accepting th
 row says it needs a sign-in (no stale update is left), and Add a new token asks for one. Nothing installs by itself: Update
 shows the review again, and anything new it asks for is agreed again.
 
+### What it leaves in the Logs
+
+Every line about an imported module is in the Logs page with its id as the source (`garage_door`), so typing the id
+in the Logs search shows that module's lines only. Nothing in your module has to change for this:
+
+- **What it prints** (`print`, anything written to `sys.stdout` or `sys.stderr`) is one line each, at the Info level.
+- **Its Python `logging`**: any logger in its process (`logging.getLogger(__name__)` is the usual one) at Info and
+  above, at its own level (Warning, Error...). Your `__init__.py`'s logger is shown without a name, one of
+  another file of yours by that file's name (`api: no answer`), any other logger by its own (`urllib3: Retrying...`).
+  `log.exception(...)` keeps its traceback, shown under the line.
+- **An exception it doesn't catch** (in a screen's `setup` or `render`, a button, its background task, its page's
+  hooks, or a thread of its own) is one Error line with its traceback, not a line for each line of the traceback.
+- **Limits**: 30 lines a minute for each module, then one line saying how many were skipped (with its next line, or
+  at the end of that minute); each line on one line (line breaks become spaces) and at most 300 characters, a
+  traceback at most 2,000 (its end). They are kept in memory only, apart from the Matrix's own lines: each module's
+  newest 100, and 300 for all imported modules together (the module with the most gives way first), so a chatty
+  module can push out neither the Matrix's lines nor another module's one useful error. They are never written to
+  the SD card. **Download logs** has them.
+- **Secrets**: any of its saved secrets (and any a screen was handed) of 6 characters or more is blanked out as
+  `(secret)`, in a traceback too. That is a net under you, not a licence: never print a key, a password or a web
+  address with one in it.
+- **Private looks and pop-ups** (`Style.private`, a pop-up's `data`): what is printed or logged while one is being
+  set up or drawn is withheld, only how many lines were; its error is logged as its kind only ("ValueError in a
+  private look (details withheld)"). That covers a look made private in its own `setup` (`self.private = True`):
+  what any screen prints while it is set up is kept back until then. A thread started meanwhile (a `Timer` too), and
+  any thread it starts, stays withheld for good once the look is known to be private. **Not covered**: output
+  written straight to file descriptor 2 or `sys.__stderr__`, a subprocess's own output, a thread started before the
+  private look printing on its behalf, and records a thread of yours hands to another (a `QueueHandler` whose
+  `QueueListener` was started earlier). Keep private words out of those.
+- **What the Matrix itself never logs** for your module: its settings' values, its secrets, a pop-up's data and
+  words, what its page sends or receives, and the ids browsers have. What *you* print, log or put in an exception
+  (an f-string with a setting in it, an error from a page hook quoting a message) is logged as you wrote it, secrets
+  of 6 characters or more aside: so don't.
+
+The Matrix adds its own lines about the module, each once when it happens, never at every tick or frame: its
+process started, stopped (and why: switched off, removed, a new version) or crashed (with how it ended: "its process
+exited with code 3", or the signal), stopped for using too much memory or disk, left alone after 3 crashes in 5
+minutes; its background task started, stopped and running again; a screen of it that fails (at most once a minute
+for each look); a site it isn't allowed or couldn't reach (the site's name only, never a path or query, at most once
+every 10 minutes for each site, and "reached ... again" once it can); its settings saved (the names of the fields
+that changed, never a value, never which secret); and its status line when it changes: a problem when it starts, a
+problem in other words at most once a minute (numbers aside: "trying again in 3 min" and "in 2 min" are the same
+line, but an HTTP status code counts: "HTTP 401" isn't "HTTP 503"), back to fine, and other words for a fine status at
+most every 15 minutes; at most 6 status lines in 10 minutes for each module, then one saying how many were left out.
+The gate's lines about the sites a module tried are at most 10 in 10 minutes for each module, whatever the sites.
+Of these, warnings are kept on the SD card like the Matrix's own.
+
 ### Accepted risks of imported modules
 
 Anyone who imports a module accepts these; the import review says so before "I trust" is ticked:
@@ -603,10 +650,10 @@ MODULE = Module(id="garage_door", name="Garage Door", styles={}, background=Brid
   module and has no playlist entry; it shows in Settings > Modules ("On: it works in the background") and has
   its card. A module without a background task still needs at least one style.
 - The limits of every imported module apply as before: 300 MB of memory, 100 MB and 20,000 files on disk, 32 processes or
-  threads, output cut to 20 lines every 10 seconds.
-- What it prints (`print`, or anything written to stderr: a traceback too) goes to the Matrix's log, one line
-  at a time, each starting with `[your_module_id]` (`[garage_door] connected to 192.168.1.60`), at most 500
-  characters a line and 20 lines every 10 seconds, with any of its saved secrets blanked out as `(secret)`.
+  threads, output cut to 30 lines a minute.
+- What it prints and logs goes to the Logs under your module's id, as "What it leaves in the Logs" (under
+  "Sharing a module") says: a `tick` that fails with "can't reach the server" is easier to put right with a
+  `log.warning(...)` saying why than with a status line alone.
 
 ### `controls`: working the panel
 
@@ -710,7 +757,8 @@ class Recent(Style):
 ### A page on the dashboard (`page`), and the Matrix's address (`address`)
 
 Module API 3. A module can bring one page of its own to the dashboard: a drawing wall, a remote, a form. Paired
-phones and computers open it from **Open <title>** on the module's row in Settings > Modules, or at
+phones and computers open it from **Open <title>** on the module's row in Settings > Modules (also on the
+Now page while one of its screens is on the panel, and in the editor of each of its screens), or at
 `http://<your Matrix>/m/<module id>`; nobody else can. The page talks to your background task, and only to it.
 
 **Read this first: a page runs in the owner's browser, and can reach the internet from there.** The Matrix keeps
@@ -922,8 +970,9 @@ for them, titled with the module's name, under Settings > Modules.
 - On: its row says "On: it works in the background" and shows its status line; "What it can do, and removing it" lists what it was allowed.
 - The Now page shows a sleep, a pause or a brightness from a module exactly as if done by hand, and adds
   "Put to sleep by <name>." or "Brightness set by <name>." followed by the line on how long a brightness set by hand lasts.
-- The Logs page has a line for each thing a module did with a control, each refusal once, and one line when
-  its background task stops and when it is running again.
+- The Logs page has a line for each thing a module did with a control, each refusal once, one line when
+  its background task starts, stops and is running again, and one when its status line changes (see "What it
+  leaves in the Logs").
 
 ### An older Matrix
 

@@ -18,7 +18,9 @@ import logging
 import threading
 import time
 
-log = logging.getLogger("bongo.controls")
+from bongo.sandbox import modlog
+
+log = logging.getLogger("bongo.controls")   # (a module's own lines: modlog.logger, under its id)
 
 # what a module may ask (``do``) -> the control that allows it
 COMMANDS = {"sleep": "sleep", "wake": "sleep", "brightness": "brightness",
@@ -126,7 +128,7 @@ class Controls:
             if len(self.said) > 500:
                 self.said.clear()
             self.said[(module_id, key)] = now
-        log.log(level, message, *args)
+        modlog.logger(module_id).log(level, message, *args)   # (under the module's id in the Logs)
 
     def _too_often(self, module_id: str, control: str) -> str | None:
         gap, most = LIMITS[control]
@@ -210,10 +212,10 @@ class Controls:
         if do == "brightness":   # (a dimmer being dragged: one line now and then)
             self._say(module_id, "did:brightness", logging.INFO, "module %s set the brightness", module_id, every=30)
         else:
-            log.info("module %s: %s", module_id, {"sleep": "put the panel to sleep", "wake": "woke the panel", "pause": "paused the panel",
-                                                 "resume": "resumed the panel", "next": "skipped to the next screen",
-                                                 "message": "showed a pop-up" if command.get("look") is not None
-                                                 else "showed a message"}[do])
+            modlog.logger(module_id).info("module %s: %s", module_id, {
+                "sleep": "put the panel to sleep", "wake": "woke the panel", "pause": "paused the panel",
+                "resume": "resumed the panel", "next": "skipped to the next screen",
+                "message": "showed a pop-up" if command.get("look") is not None else "showed a message"}[do])
         return None
 
     def _look_problem(self, module_id: str, look, data) -> str | None:

@@ -6,8 +6,8 @@ import { openPreview } from './mediaview.js';
 import { helpButton, troubleNote } from './help.js';
 import { iconPicker } from './iconpick.js';
 import { feedFilters } from './feedfilters.js';
-import { pageOf, pageFor } from './modpage.js';
-import { S, onLeave, go, href, path, moduleById, styleOf, entryName, applyDraft, draftChanged, matrixClock, problemOf, problemLine, saved } from './app.js';
+import { pageOf, pageFor, ownPageOf } from './modpage.js';
+import { S, onLeave, go, href, path, moduleById, moduleOff, styleOf, entryName, applyDraft, draftChanged, matrixClock, problemOf, problemLine, saved } from './app.js';
 import { daysBox } from './schedules.js';
 import { MOST_TIMES, mins, valid, joined, sentence, sleepTime, meetsSleep, suggest, moved } from './times.js';
 import { panelPreview } from './panelpreview.js';
@@ -491,6 +491,7 @@ export function render(view, match) {
       h('section', { class: 'card stack', 'aria-label': 'Style' },
         h('div', { class: 'row between wrap gap-s' }, h('h2', { class: 'h2' }, 'Style'), helpButton(mod.help, { label: `Help setting up ${mod.name}` })),
         mod.description ? h('p', { class: 'muted small flush' }, mod.description) : null,
+        ownPageLink(),
         troubleNote(mod),   // what stops it showing anything (no API key...), and how to put it right
         mod.proposed ? h('div', { class: 'note' }, icon('info'), h('span', null, 'Proposed module: not built yet. The previews are prototypes, and saving it here only works in the demo.')) : null,
         many ? h('div', { class: 'style-row' }, h('span', { class: 'led-frame mini media-thumb' }, rowCanvas),
@@ -513,6 +514,19 @@ export function render(view, match) {
     if (!Number.isFinite(preview.o.interval)) preview.refresh();
     clearTimeout(thumbTimer);
     thumbTimer = setTimeout(() => { rowLoop?.refresh(); thumbs.forEach((t) => t.refresh()); }, 800);
+  }
+  /** Its module's own page on the dashboard (the Drawing wall's): "Open <title>", as Settings › Modules and the Now page
+   *  have it (ownPageOf), while the module is switched on, whatever is on the panel. Going there keeps this screen's
+   *  edits in the playlist draft, as its settings page does. */
+  function ownPageLink() {
+    const page = moduleOff(mod.id) ? null : ownPageOf(mod, mod.page);
+    if (!page) return null;
+    const open = (ev) => {
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;   // (a new tab: as any link)
+      ev.preventDefault(); ev.stopPropagation(); keepDraft(page.path);
+    };
+    return h('div', { class: 'module-page row gap-s wrap' },
+      h('a', { class: 'btn small-btn', href: href(page.path), 'data-route': page.path, onclick: open }, `Open ${page.title}`, icon('right')));
   }
   /** A screen whose module has a settings page of its own, or whose style uses another module's (``page_links``): what
    *  is the same for all of them is set on that page, apart from Apply. Going there keeps this screen's edits in the

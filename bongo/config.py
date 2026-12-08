@@ -170,7 +170,10 @@ def context_factory(config: dict):
     pet = pets.of(config)
     home = config.get("location") or None
     calendar = calendar_look(config)
-    return lambda: Context(width=area.width, height=area.height, tz=tz, pet=pet, home=home, calendar=calendar)
+    from bongo import timesync
+    timesync.CLOCK.offline = config.get("offline_mode") is True   # (offline mode: no time is coming, so no grace)
+    return lambda: Context(width=area.width, height=area.height, tz=tz, pet=pet, home=home, calendar=calendar,
+                           clock_known=timesync.known)
 
 
 KEYS = {"name", "timezone", "location", "panel", "safe_area", "web", "playlist", "splash", "sleep", "overlays", "update", "pet",
@@ -181,10 +184,24 @@ OVERLAY_KEYS = {"module", "overlay", "every", "seconds", "offset", "settings", "
 # unevenly, which shows as flicker; a steady rate a little under its slowest is calmer (Settings > Device)
 RGB_SEQUENCES = ("RGB", "RBG", "GRB", "GBR", "BRG", "BGR")   # the orders the LED driver knows (its led_rgb_sequence)
 PANEL = {"rows": (8, 128), "cols": (8, 256), "gpio_slowdown": (0, 5), "brightness": (1, 100), "limit_refresh": (0, 1000),
-         "chain_length": (1, 8), "parallel": (1, 3)}
+         "chain_length": (1, 8), "parallel": (1, 3),
+         # PWM, against a brightness wobble on a slow Pi (Settings > Device > Advanced: panel, Timing): colour depth in bits,
+         # the shortest LED pulse in ns, and bits of time dithering. The ranges are the panel library's own (its
+         # RGBMatrix::Options::Validate); its defaults are 11, 130 and 0
+         "pwm_bits": (1, 11), "pwm_lsb_nanoseconds": (50, 3000), "pwm_dither_bits": (0, 2)}
+# panel keys that are never in DEFAULTS: unset (the usual case) means the panel library's own value, so a Matrix runs
+# exactly as before until one is set. A save that sends null for one clears it (``merge_panel``)
+PANEL_OPTIONAL = ("pwm_bits", "pwm_lsb_nanoseconds", "pwm_dither_bits")
 ENTRY_KEYS = {"module", "style", "seconds", "settings", "enabled", "times", "days", "playlists"}
 MODULE_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")   # what a module's id can look like (bongo/addons.py's are tighter)
 MOST_PARKED = 40   # screens a playlist may keep for modules this Matrix doesn't have (switched off: see entry_problems)
+
+
+def merge_panel(panel: dict, sent: dict) -> dict:
+    """``sent`` over the saved panel settings, key by key. A null for one of PANEL_OPTIONAL takes it out (back to the
+    panel library's own value): the dashboard sends that for a field left empty."""
+    merged = {**panel, **sent}
+    return {key: value for key, value in merged.items() if not (value is None and key in PANEL_OPTIONAL)}
 
 
 def module_id(value) -> bool:

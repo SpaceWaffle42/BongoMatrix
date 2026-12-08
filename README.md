@@ -78,6 +78,11 @@ dashboard.
    port stays taken after a few tries the display stops and systemd starts it again.
 7. **Open the dashboard.** The panel shows the Matrix's address. On the same Wi-Fi open `http://matrix.local` (it lists
    every Matrix on the network) or `http://<its name>.local`. If `.local` names don't work on your device, use the numbers the panel shows: `http://<IP address>:5000`. Then pair the browser with the PIN the panel shows.
+   Up to 8 phones and browsers can be paired (Settings → Paired devices lists them and removes one). When all 8
+   places are taken, the right PIN doesn't lock a new one out: it offers to remove the device used least recently
+   (its name, when it was paired and last seen are shown). Choose that and the panel shows a second code with
+   **REMOVE?** and that device's name; typing it on the same browser removes that device and pairs this one in one
+   go. Nothing is removed without that code.
 8. **Allow it to update itself** (optional, once):
 
    ```bash
@@ -280,6 +285,13 @@ what the display is running now beside each field:
   panel on an Adafruit HAT/Bonnet, `adafruit-hat-pwm`, which needs the HAT's GPIO4–GPIO18 jumper soldered; without it use `adafruit-hat`). The whole display must be at least 32 wide and 16 high.
 * **Timing:** GPIO slowdown and a refresh limit. A slowdown that is too high refreshes slowly, which shows as flicker. If
   the flicker is uneven, try a refresh limit of 120 Hz, then lower.
+  For a brightness wobble on a slow Pi (a Pi Zero 2 W, say), try the refresh limit first. If that alone doesn't fix it,
+  there are three PWM settings, each empty (the panel driver's own value) unless you set one: **Colour depth** (1–11
+  bits, default 11) and **Dither** (0–2 bits, default 0) raise the refresh rate when you lower the bits or add dither,
+  with fewer shades and a slightly dimmer picture; a longer **Shortest pulse** (50–3000 ns, default 130) cuts ghosting
+  but refreshes more slowly. They can't blank the panel, so they don't ask to be kept, but too few bits or too long a
+  pulse can make the picture look wrong or flicker, and very few colour bits with a low brightness (at night, or dimmed
+  by Follow daylight) can make the panel look fully black: empty the field and restart to go back.
 * **Colour order:** the order your panel's red, green and blue are wired. Red, green and blue bars show on the panel while
   the box is open.
 

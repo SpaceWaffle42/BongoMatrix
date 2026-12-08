@@ -8,7 +8,7 @@ once the display has run steadily for STABLE_SECONDS) and treats a start with di
   put back and the display restarts;
 * a display that doesn't come up (it stops before the trial is kept) gets MAX_STARTS starts, then they are put back too.
 
-Settings that can't blank the panel (timing, colour order) don't start a trial. A reverted trial leaves a note
+Settings that can't blank the panel (timing, PWM, colour order) don't start a trial. A reverted trial leaves a note
 (``panel-reverted.json``) that the dashboard shows until it is dismissed.
 """
 from __future__ import annotations
@@ -25,9 +25,10 @@ from bongo import durable
 log = logging.getLogger("bongo.panelguard")
 
 RISK = ("rows", "cols", "chain_length", "parallel", "hardware_mapping")   # can leave the panel blank
-KEYS = RISK + ("gpio_slowdown", "limit_refresh", "rgb_sequence")           # all read once when the display starts
+KEYS = RISK + ("gpio_slowdown", "limit_refresh", "rgb_sequence") + cfg.PANEL_OPTIONAL   # all read once when the display starts
 FALLBACK = {"rows": 32, "cols": 64, "chain_length": 1, "parallel": 1, "hardware_mapping": "adafruit-hat-pwm",
-            "gpio_slowdown": 4, "limit_refresh": 0, "rgb_sequence": "RGB"}   # what the driver runs with when a key is unset
+            "gpio_slowdown": 4, "limit_refresh": 0, "rgb_sequence": "RGB",   # what the driver runs with when a key is unset;
+            "pwm_bits": None, "pwm_lsb_nanoseconds": None, "pwm_dither_bits": None}   # None: not set (the library's own)
 GOOD, TRIAL, NOTICE = "panel-good.json", "panel-trial.json", "panel-reverted.json"
 KEEP_SECONDS = 60      # how long the dashboard asks before going back
 STABLE_SECONDS = 30    # steady running before settings count as having worked
@@ -164,7 +165,7 @@ class Guard:
         margins that would not fit the earlier size are cleared: a panel with no visible area plays nothing."""
         with self.save_lock:
             config = cfg.load(self.config_path)
-            config["panel"] = {**config["panel"], **{key: good[key] for key in KEYS if key in good}}
+            config["panel"] = cfg.merge_panel(config["panel"], {key: good[key] for key in KEYS if key in good})   # (None: unset)
             try:
                 cfg.safe_area(config)
             except ValueError:
@@ -192,7 +193,7 @@ class Guard:
             good = cfg._read(self.data / GOOD)
             if not good:
                 return False
-            self._write_panel(good)
+            self._write_panel(snapshot(good))   # (a key missing from the file counts as its fallback: a PWM setting is cleared)
             _remove(self.data / NOTICE)
             self.reverted = None
             return True

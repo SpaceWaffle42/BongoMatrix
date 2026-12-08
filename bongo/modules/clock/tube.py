@@ -36,7 +36,7 @@ class Nixie(Style):
         """The ten digits in ``name``, ``scale`` times taller, as 0-1 arrays (kept once made)."""
         if (name, scale) not in self.sets:
             font = self.ctx.fonts(name)
-            self.sets[name, scale] = {ch: np.asarray(tall(font, ch, scale), float) / 255 for ch in "0123456789"}
+            self.sets[name, scale] = {ch: np.asarray(tall(font, ch, scale), float) / 255 for ch in "0123456789-"}   # ("-": the time not set)
         return self.sets[name, scale]
 
     def fit(self, n, colons, W, H):
@@ -53,7 +53,7 @@ class Nixie(Style):
         return None
 
     def shown(self, now):
-        s = digits(now, self.settings["hours"], seconds=self.SECONDS)
+        s = digits(now, self.settings["hours"], seconds=self.SECONDS, known=self.ctx.time_known())
         return s[1:] if self.settings["hours"] == "12" and s[0] == "0" else s   # 12-hour: one tube fewer
 
     def render(self, now):

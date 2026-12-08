@@ -24,11 +24,15 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
+import logging
 import os
 import random
 import socket
 import sys
+import threading
 import traceback
+import weakref
 from zoneinfo import ZoneInfo
 
 from bongo.sandbox import wire
@@ -440,7 +444,7 @@ def _area(panel, area) -> None:
 
 
 def _pages(task, events) -> None:
-    """Its pages' events, in order, to its hooks. One that raises is printed (the Matrix's log) and the rest go on."""
+    """Its pages' events, in order, to its hooks. One that raises is logged (the Matrix's Logs) and the rest go on."""
     if not isinstance(events, list):
         return
     for event in events[:MOST_PAGE_EVENTS]:
@@ -455,8 +459,8 @@ def _pages(task, events) -> None:
                 task.page_closed(sender)
             elif kind == "message":
                 task.page_message(sender, event.get("data"))
-        except Exception:  # noqa: BLE001 - one bad message from a page must not stop the others, nor the tick
-            traceback.print_exc(file=sys.stderr)
+        except Exception as error:  # noqa: BLE001 - one bad message from a page must not stop the others, nor the tick
+            report_error(f"its page's {kind or 'event'}", error)
 
 
 def _taken(task, panel) -> tuple[list, list]:
@@ -487,9 +491,23 @@ class _Numbered:
         wire.send(self.out, {**header, "n": self.n}, body)
 
 
+def _held_back(module, op, msg: dict, screens: dict, popups: set) -> bool:
+    """Whether what the module prints while doing ``op`` is withheld from the log: for a private look (Style.private)
+    or a pop-up (its data), as their errors are (``_withheld``)."""
+    if op in ("render", "act", "press"):
+        return msg.get("h") in popups or _private(screens.get(msg.get("h")))
+    if op != "create":
+        return False
+    ctx = msg.get("ctx") if isinstance(msg.get("ctx"), dict) else {}
+    styles = getattr(module, "styles", {}) or {}
+    cls = styles.get(msg.get("style")) if isinstance(msg.get("style"), str) else None
+    return ctx.get("popup") is not None or (cls is not None and (_private(cls) or getattr(cls, "popup_only", False) is True))
+
+
 def serve(module, stdin, out) -> None:
     screens: dict[int, object] = {}
     zones: dict[int, ZoneInfo | None] = {}
+    popups: set = set()      # the screens made for a pop-up (their data is private: what they print is withheld)
     count = 0
     task = _Task(module)
     while True:
@@ -500,6 +518,13 @@ def serve(module, stdin, out) -> None:
         op = msg.get("op")
         n = msg.get("n")
         stdout = _Numbered(out, n)
+        hold = _held_back(module, op, msg, screens, popups)
+        # a screen's setup may make it private on the instance (``self.private = True``): what it prints then is kept
+        # back until the setup is done, and dropped if it turned out private, as its error would be (``_withheld``)
+        buffered = op == "create" and not hold
+        private_after = hold
+        if hold or buffered:
+            _OUT["mode"] = "hold" if hold else "buffer"
         try:
             if op == "bye":
                 return
@@ -508,11 +533,14 @@ def serve(module, stdin, out) -> None:
             elif op == "create":
                 ctx = context(msg.get("ctx") or {})
                 style = module.create(msg.get("style"), msg.get("settings") or {}, ctx)
+                private_after = private_after or ctx.popup is not None or _private(style)
                 count += 1
                 screens[count], zones[count] = style, ctx.tz
+                if ctx.popup is not None:
+                    popups.add(count)
                 while len(screens) > MOST_SCREENS:
                     oldest = next(iter(screens))
-                    screens.pop(oldest), zones.pop(oldest)
+                    screens.pop(oldest), zones.pop(oldest), popups.discard(oldest)
                 stdout.send({"ok": True, "h": count, "fps": style.fps, "private": _private(style)})   # (as setup left it)
             elif op == "render":
                 style = screens[msg["h"]]
@@ -553,18 +581,205 @@ def serve(module, stdin, out) -> None:
                 task.stop()
                 stdout.send({"ok": True})
             elif op == "close":
-                screens.pop(msg.get("h"), None), zones.pop(msg.get("h"), None)
+                screens.pop(msg.get("h"), None), zones.pop(msg.get("h"), None), popups.discard(msg.get("h"))
                 stdout.send({"ok": True})
             else:
                 stdout.send({"ok": False, "error": f"unknown request {op!r}"})
         except Exception as error:  # noqa: BLE001 - the module's mistake goes back to the Matrix, which logs it
             if _withheld(module, op, msg, error, screens):
+                private_after = True
                 # a private look (Style.private): its words may be in the error, so only the kind of error is said
-                print(f"{type(error).__name__} in a private look (details withheld)", file=sys.stderr)
+                record(logging.WARNING, "", f"{type(error).__name__} in a private look (details withheld)", force=True)
                 stdout.send({"ok": False, "error": f"{type(error).__name__} {WITHHELD}"})
                 continue
-            traceback.print_exc(file=sys.stderr)
+            report_error(OPS.get(op, "a request"), error)   # (held back too while a pop-up is drawn: its data)
             stdout.send({"ok": False, "error": f"{type(error).__name__}: {error}"[:500]})
+        finally:
+            if hold or buffered:
+                _settle(private_after)
+
+
+# -- what the module prints and logs, on its way to the Matrix's Logs (bongo/sandbox/modlog.py) ------------------------------
+# Everything goes to stderr, which the Matrix reads a line at a time (bongo/sandbox/remote.py): ``print`` as it is, and a
+# ``logging`` record or an uncaught exception as one line of JSON after ``MARK`` (its level, logger, words and traceback).
+# While a private look or a pop-up is being set up or drawn (``_OUT["mode"]`` "hold"), nothing of it goes, only how many
+# lines were withheld; while any other screen is set up ("buffer") it is kept back until the setup has said whether it is
+# private. A thread started meanwhile is marked, and so is any thread it starts: once the screen is known to be private,
+# all their output is withheld for good. (Not covered: output written straight to file descriptor 2, sys.__stderr__, a
+# subprocess's own output, and records a thread not so marked handles for a marked one, such as a QueueListener's.)
+# (A module could print ``MARK`` itself: that only changes the level of its own line.)
+MARK = "\x1ebongo-log "
+OPS = {"create": "a screen's setup", "render": "a screen's frame", "act": "a button", "press": "a button",
+       "tick": "its background task", "page": "its page", "stop": "its stop", "describe": "loading it"}
+MOST_RECORD = 8000       # bytes of one JSON line (the Matrix reads at most 8192 bytes of a line: remote.Child._log)
+MOST_HELD = 64 * 1024    # characters kept back during one screen's setup (more is dropped, and said)
+_OUT: dict = {"mode": None, "withheld": 0, "held": [], "held_size": 0, "dropped": 0, "err": None,
+              "lock": threading.RLock(), "private": weakref.WeakSet(), "pending": weakref.WeakSet()}
+
+
+def _mode():
+    """What happens to output from this thread now: None (it goes), "hold" (withheld) or "buffer" (kept back)."""
+    me = threading.current_thread()
+    if me in _OUT["private"]:
+        return "hold"
+    return _OUT["mode"]
+
+
+def _out(text: str) -> None:
+    """Text for the real stderr, as ``_mode`` says."""
+    with _OUT["lock"]:
+        mode = _mode()
+        if mode == "hold":
+            _OUT["withheld"] += text.count("\n")
+        elif mode == "buffer":
+            if _OUT["held_size"] + len(text) <= MOST_HELD:
+                _OUT["held"].append(text)
+                _OUT["held_size"] += len(text)
+            else:
+                _OUT["dropped"] += max(1, text.count("\n"))
+        else:
+            _real(text)
+
+
+def _real(text: str) -> None:
+    real = _OUT["err"] or sys.stderr          # (before capture: as print would, in a test calling serve itself)
+    try:
+        real.write(text)
+        real.flush()
+    except (OSError, ValueError):
+        pass
+
+
+class _Printed:
+    """``sys.stdout`` and ``sys.stderr`` in the child: the real stderr, except while something private is drawn."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def write(self, text):
+        _out(str(text))
+        return len(text)
+
+    def flush(self):
+        try:
+            self._real.flush()
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _line(level: int, name: str, message: str, trace: str) -> str:
+    """One record as one JSON line of at most ``MOST_RECORD`` bytes: a long traceback loses its start (its end says
+    what went wrong), then the words lose their end."""
+    message, trace = str(message)[:2000], str(trace)[-4000:]
+    while True:
+        line = MARK + json.dumps({"lv": int(level), "n": str(name)[:80], "m": message, "tr": trace}, ensure_ascii=False) + "\n"
+        over = len(line.encode("utf-8", "replace")) - MOST_RECORD
+        if over <= 0:
+            return line
+        less = over // 6 + 1                  # (a character is at most 6 bytes here: an escaped control character)
+        if trace:
+            trace = trace[less:]
+        else:
+            message = message[:max(0, len(message) - less)]
+
+
+def record(level: int, name: str, message: str, trace: str = "", force: bool = False) -> None:
+    """One log line for the Matrix (``force``: even while withholding; only for words that are safe to log)."""
+    line = _line(level, name, message, trace)
+    if force:
+        with _OUT["lock"]:
+            _real(line)
+    else:
+        _out(line)
+
+
+def report_error(what: str, error: BaseException) -> None:
+    """An exception the module didn't catch, with its traceback: one line in the Logs."""
+    trace = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    record(logging.ERROR, "", f"{type(error).__name__} in {what}: {error}", trace)
+
+
+def _settle(private: bool) -> None:
+    """A screen's setup or frame is done: what was kept back goes, or (``private``) is withheld with the threads started
+    meanwhile; how much was withheld is said."""
+    with _OUT["lock"]:
+        mode, _OUT["mode"] = _OUT["mode"], None
+        held, _OUT["held"], _OUT["held_size"] = _OUT["held"], [], 0
+        dropped, _OUT["dropped"] = _OUT["dropped"], 0
+        if mode == "buffer":
+            if private:
+                _OUT["withheld"] += sum(t.count("\n") for t in held) + dropped
+                for t in list(_OUT["pending"]):
+                    _OUT["private"].add(t)
+            else:
+                _real("".join(held))
+                if dropped:
+                    _real(_line(logging.INFO, "", f"({dropped} more lines while a screen was set up were left out)", ""))
+        _OUT["pending"].clear()
+        withheld, _OUT["withheld"] = _OUT["withheld"], 0
+        if withheld:
+            _real(_line(logging.INFO, "", f"({withheld} line{'' if withheld == 1 else 's'} from a private look or a "
+                                          "pop-up withheld)", ""))
+
+
+def _start(start):
+    """``threading.Thread.start``, marking a thread started while something private (or not yet known) is set up."""
+    def wrapped(self, *args, **kwargs):
+        me = threading.current_thread()
+        with _OUT["lock"]:
+            if _OUT["mode"] == "hold" or me in _OUT["private"]:
+                _OUT["private"].add(self)
+            elif _OUT["mode"] == "buffer" or me in _OUT["pending"]:
+                _OUT["pending"].add(self)
+        return start(self, *args, **kwargs)
+    wrapped.__wrapped__ = start
+    return wrapped
+
+
+class _ToMatrix(logging.Handler):
+    """The module's own ``logging`` (any logger, at INFO and above), as lines in the Matrix's Logs."""
+
+    def emit(self, rec):
+        try:
+            trace = ""
+            if rec.exc_info and rec.exc_info[0] is not None:
+                trace = "".join(traceback.format_exception(*rec.exc_info))
+            elif rec.exc_text:
+                trace = rec.exc_text
+            if rec.stack_info:
+                trace += rec.stack_info
+            record(rec.levelno, rec.name, rec.getMessage(), trace)
+        except Exception:  # noqa: BLE001 - a record that can't be put together is lost, never the module
+            pass
+
+
+def capture() -> None:
+    """Send what the module prints and logs, and its uncaught exceptions, to the Matrix's Logs (before its code runs)."""
+    _OUT["err"] = sys.stderr
+    sys.stdout = sys.stderr = _Printed(_OUT["err"])
+    logging.raiseExceptions = False
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.addHandler(_ToMatrix(logging.INFO))
+    root.setLevel(logging.INFO)
+
+    def uncaught(kind, error, tb):
+        if not issubclass(kind, KeyboardInterrupt):
+            record(logging.ERROR, "", f"uncaught {kind.__name__}: {error}", "".join(traceback.format_exception(kind, error, tb)))
+    sys.excepthook = uncaught
+
+    def thread_uncaught(args):
+        if args.exc_type is not SystemExit:
+            name = getattr(args.thread, "name", "a thread")
+            record(logging.ERROR, "", f"uncaught {args.exc_type.__name__} in {name}: {args.exc_value}",
+                   "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+    threading.excepthook = thread_uncaught
+    if not hasattr(threading.Thread.start, "__wrapped__"):
+        threading.Thread.start = _start(threading.Thread.start)
 
 
 def main() -> None:
@@ -572,7 +787,7 @@ def main() -> None:
     # The wire keeps the real stdout; anything the module prints goes to stderr (the Matrix's log).
     wire_out = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)
-    sys.stdout = sys.stderr
+    capture()
     stdin = sys.stdin.buffer
     spec, _ = wire.recv(stdin)
     from bongo.sandbox import jail
@@ -583,7 +798,7 @@ def main() -> None:
         module = load(spec["dir"], spec.get("module_id", spec["id"]))
         wire.send(wire_out, {"ok": True, "module": describe(module), "enforced": jail.ENFORCED})
     except Exception as error:  # noqa: BLE001
-        traceback.print_exc(file=sys.stderr)
+        report_error("loading it", error)
         wire.send(wire_out, {"ok": False, "error": f"{type(error).__name__}: {error}"[:500]})
         return
     serve(module, stdin, wire_out)

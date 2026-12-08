@@ -175,6 +175,10 @@ def _reading(readings, kind: str, max_age: float | None) -> Reading | None:
     return Reading(r["value"], r["unit"], r["at"], r["ok"])
 
 
+def _known() -> bool:
+    return True
+
+
 @dataclass
 class Context:
     """What the core hands every style: the canvas size and shared services."""
@@ -192,9 +196,20 @@ class Context:
     readings: dict | None = None  # the known kinds it may read (hardware, module API 4): ``reading``
     popup: dict | None = None  # a pop-up's own look (``Panel.message(..., look=, data=)``): the ``data`` its background
     #                            task gave. None everywhere else: a screen, a preview, and the import's test screen
+    clock_known: Callable[[], bool] = _known   # whether the Matrix's clock is set (the player's: bongo.timesync.known)
 
     def now(self) -> dt.datetime:
         return dt.datetime.now(self.tz)
+
+    def time_known(self) -> bool:
+        """False while the Matrix's clock isn't set yet (bongo/timesync.py): a clock then shows "--:--". A preview
+        always knows its moment."""
+        if self.preview:
+            return True
+        try:
+            return bool(self.clock_known())
+        except Exception:   # (a clock that can't say counts as known: never a false --:--)
+            return True
 
     def reading(self, kind: str, max_age: float | None = None) -> Reading | None:
         """The latest ``kind`` of reading ("temperature", "humidity", "pressure" or "light") from a sensor on this Matrix,
@@ -230,6 +245,8 @@ class Style:
     private: bool = False   # True while what it draws is for the panel only: the live picture, the dashboard's preview,
     #                         the hub and the import review get a padlocked stand-in instead, and the status says only
     #                         its module and look (bongo/popups.py). May be set on the class, or per frame in ``render``
+    needs_clock: bool = False   # True: it shows the time and can't show "--:--" itself (a word clock): while the Matrix's
+    #                             clock isn't set, the panel shows the core's "time not set" screen in its place (bongo/notset.py)
     fps: int = 30
 
     def __init__(self, ctx: Context, settings: dict):

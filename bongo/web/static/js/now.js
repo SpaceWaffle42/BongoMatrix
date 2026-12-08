@@ -6,8 +6,10 @@ import { helpButton, troubleNote, creditLine } from './help.js';
 import { S, bus, onLeave, go, href, moduleById, moduleOff, styleOf, entryName, draftChanged, dirtyCount, applyDraft, discardDraft, normalise, matrixClock, problemOf, problemLine } from './app.js';
 import { nextStart, short, spoken, gapWarning, sleepTime, mins, hhmm } from './times.js';
 import { nearlyFull } from './storage.js';
+import { timeNote } from './timeset.js';
 import { playlistPanel, tickFor, outOfSelected, playsNow, daysTag, nowCard, playlistsOn, selected, inPlaylist, matrixNow } from './schedules.js';
 import { dayOk, DAY_SHORT } from './schedulerules.js';
+import { ownPageOf } from './modpage.js';
 
 const COLOURS = { clock: '#FF7A3D', weather: '#5B9BE8', announcements: '#FFB547', calendar: '#E879B7',
   rss: '#8B95A5', text: '#A78BFA', astronomy: '#4ADE80', media: '#2DD4BF' };
@@ -37,25 +39,30 @@ export function render(view) {
   const onNow = h('div', { class: 'eyebrow' }, 'On the panel now');   // (not while the editor is previewing a draft on the panel)
   const progress = h('div', { class: 'progress' }, h('div', { class: 'progress-track' }, bar),
     h('div', { class: 'row between mono small muted' }, elapsedEl, nextEl));
-  // the module's own buttons (its ``actions``: an aquarium's Feed), only while it is the one on the panel
+  // the module's own buttons (its ``actions``: an aquarium's Feed), and "Open <title>" for its own page (the Drawing
+  // wall's), only while it is the one on the panel. The page: as Settings › Modules links to it (ownPageOf), and only
+  // while the module is on (the Matrix lists only a page that may be shown: agreed to at install, not refused)
   const acts = h('div', { class: 'row gap-s wrap hero-acts', role: 'group', hidden: true });
   const actsSay = h('p', { class: 'sr', role: 'status' });
   let actsFor = '', actsBusy = false;
   const paintActs = (e, off) => {
     const m = e && !off ? moduleById(e.module) : null, list = m?.actions || [];
-    const key = list.length ? `${m.id}:${list.map((a) => a.name).join()}` : '';
+    const page = m && !moduleOff(m.id) ? ownPageOf(m, m.page) : null;
+    const key = list.length || page ? `${m.id}:${list.map((a) => a.name).join()}:${page ? `${page.path} ${page.title}` : ''}` : '';
     if (key === actsFor) return;      // the same buttons: left alone, so nothing moves under a finger
     actsFor = key;
     if (acts.contains(document.activeElement)) pauseBtn.focus({ preventScroll: true });   // (they are about to change or go)
-    acts.hidden = !list.length;
-    if (list.length) acts.setAttribute('aria-label', `${m.name} buttons`);
+    acts.hidden = !key;
+    if (key) acts.setAttribute('aria-label', `${m.name} buttons`);
     acts.replaceChildren(...list.map((a) => h('button', { type: 'button', class: 'btn', onclick: async () => {
       if (actsBusy) return;           // one press at a time (not disabled: that would drop the keyboard's focus)
       actsBusy = true; setTimeout(() => { actsBusy = false; }, 300);
       actsSay.textContent = '';
       try { await post('/api/act', { module: m.id, name: a.name }); setTimeout(() => { actsSay.textContent = `${a.label}: done`; }, 50); }
       catch (err) { fail(a.label)(err); }
-    } }, a.label)));
+    } }, a.label)),
+    // its page last, after what it does on the panel: a way off this page rather than a press on the panel
+    ...(page ? [h('a', { class: 'btn hero-page', href: href(page.path), 'data-route': page.path }, `Open ${page.title}`, icon('right'))] : []));
   };
   const idleLink = h('a', { href: href('/playlist'), 'data-route': '/playlist', class: 'small idle-link', hidden: true }, 'Open the playlist');
   const loop = new FrameLoop(canvas, { path: () => '/api/frame.png', interval: 125,
@@ -129,6 +136,8 @@ export function render(view) {
   const playlist = renderPlaylist();
   const full = nearlyFull(S.state?.storage);   // (Settings > Device says it too; owners rarely open Settings)
   if (full) view.append(h('div', { class: 'note trouble', role: 'status' }, icon('warn'), h('span', null, full)));
+  const unset = timeNote(S.state?.time, S.state?.now);   // the Matrix's clock not set yet: "Set the time from this phone" (timeset.js)
+  if (unset) view.append(unset);
   view.append(h('div', { class: 'now-grid now-top' }, hero, h('div', { class: 'side-col' }, nowCard(), quick, pushForm, upCard)), playlist.el);
 
   // -- live updates ------------------------------------------------------------------------

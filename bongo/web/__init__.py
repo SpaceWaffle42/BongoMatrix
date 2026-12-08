@@ -29,10 +29,11 @@ from werkzeug.exceptions import HTTPException
 
 from bongo import version_label
 from bongo import animator, config as cfg, logo, net, netname, pets, sprite_preview, update
-from bongo import addons, events, media, pages, places, popups, private, standins
+from bongo import addons, events, media, pages, places, popups, private, standins, notices, timesync
 from bongo import fonts as font_tools
 from bongo.fonts import Fonts, names as font_names, table as font_table
 from bongo.module import Context
+from bongo.pairing import SWAP_SECONDS, CodeShowing, Full
 from bongo.colourtest import ColourTest
 from bongo.player import Entry
 from bongo.schema import describe
@@ -40,25 +41,55 @@ from bongo.schema import describe
 STATIC = Path(__file__).with_name("static")
 ATTRIBUTION = Path(__file__).resolve().parents[2] / "resources" / "media" / "attribution"
 ATTRIBUTION_FILES = ("openweather_logo.webp",)
-HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence")  # panel keys fixed until a restart
+HARDWARE = ("rows", "cols", "hardware_mapping", "gpio_slowdown", "chain_length", "parallel", "limit_refresh", "rgb_sequence",
+            *cfg.PANEL_OPTIONAL)  # panel keys fixed until a restart
 COOKIE = "bongo_device"
+SWAP_COOKIE = "bongo_swap"   # a browser at a full Matrix making room for itself (bongo/pairing.py, Full): /api/pair only
 YEAR = 365 * 86400
 
 
 class LogBuffer(logging.Handler):
-    """Keeps the last few hundred log records for the Logs page."""
+    """Keeps the last few hundred log records for the Logs page. What imported modules print or log themselves
+    (bongo/sandbox/modlog.py, ``module_output``) is kept apart: each module's newest ``each`` lines, and ``output`` lines
+    for all of them together, the module with the most giving way first. So a chatty module can't push the Matrix's
+    own lines out, nor another module's few (its one useful error). ``all`` is everything, oldest first. A line about
+    an imported module has its id as its ``source`` and in ``module``."""
 
-    def __init__(self, size=500):
+    def __init__(self, size=500, output=300, each=100):
         super().__init__(level=logging.DEBUG)
         self.records: collections.deque = collections.deque(maxlen=size)
+        self.most_output, self.each = output, each
+        self.by_module: dict[str, collections.deque] = {}
+        self.lock_rows = threading.Lock()
 
     def emit(self, record):
-        self.records.append({
+        from bongo.sandbox.modlog import module_of
+        row = {
             "t": record.created, "level": record.levelname, "source": record.name.rsplit(".", 1)[-1],
             "message": re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", record.getMessage()),   # no terminal colour codes
             "trace": record.exc_text or (self.formatter.formatException(record.exc_info) if record.exc_info and self.formatter else
                      (logging.Formatter().formatException(record.exc_info) if record.exc_info else "")),   # (exc_text: secrets blanked, standins)
-        })
+        }
+        module = module_of(record.name)
+        if module:
+            row["source"] = row["module"] = module
+        if not (module and getattr(record, "module_output", False)):
+            self.records.append(row)
+            return
+        with self.lock_rows:
+            self.by_module.setdefault(module, collections.deque(maxlen=self.each)).append(row)
+            while sum(len(d) for d in self.by_module.values()) > self.most_output:
+                biggest = max(self.by_module, key=lambda k: len(self.by_module[k]))
+                self.by_module[biggest].popleft()
+
+    @property
+    def output(self) -> list:
+        """Every module's own lines kept, oldest first."""
+        with self.lock_rows:
+            return sorted((r for d in self.by_module.values() for r in d), key=lambda r: r["t"])
+
+    def all(self) -> list:
+        return sorted([*self.records, *self.output], key=lambda r: r["t"])
 
 
 PANEL_PINS = ("hardware_mapping", "rows", "parallel")   # the panel keys that decide which GPIO pins the panel takes
@@ -297,7 +328,10 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if len(last_show) > 200:
                 last_show.clear()
             last_show[who] = now
-        wait = pairing.show_pin(paired=paired)
+        try:   # (a code to remove a device is up: a stranger waits; a paired browser ends that removal, bongo/pairing.py)
+            wait = pairing.show_pin(paired=paired)
+        except CodeShowing as busy:
+            abort(429, str(busy))
         if wait:   # shown again and again with nobody pairing: the panel gets a rest (bongo/pairing.py)
             minutes = math.ceil(wait / 60)
             abort(429, f"The PIN has been shown several times and nobody paired. Try again in {minutes} minute{'s' if minutes > 1 else ''}.")
@@ -309,11 +343,65 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         try:
             token = pairing.pair(str(data.get("pin", ""))[:12], str(data.get("name", "")), request.remote_addr or "",
                                  matrix=data.get("matrix") is True)
+        except Full as full:   # the right PIN, but no room: this browser may remove the device used least recently
+            response = jsonify(error=str(full), full=full.offer, seconds=SWAP_SECONDS)
+            response.set_cookie(SWAP_COOKIE, full.ticket, max_age=SWAP_SECONDS, httponly=True, samesite="Strict", path="/api/pair")
+            return response, 403
         except PermissionError as error:
             return jsonify(error=str(error)), 403
         response = jsonify(ok=True)
         response.set_cookie(COOKIE, token, max_age=YEAR, httponly=True, samesite="Strict")
         return response
+
+    # -- a full Matrix: remove the device used least recently, confirmed by a code on the panel (bongo/pairing.py) --
+    def swap_done(response):
+        response.delete_cookie(SWAP_COOKIE, path="/api/pair", httponly=True, samesite="Strict")
+        return response
+
+    @app.post("/api/pair/replace/show")
+    def pair_replace_show():
+        body()
+        try:
+            seconds = pairing.show_code(request.cookies.get(SWAP_COOKIE))
+        except PermissionError as error:
+            return jsonify(error=str(error)), 403
+        return jsonify(ok=True, seconds=round(seconds))
+
+    @app.post("/api/pair/replace")
+    def pair_replace():
+        data = body()
+        try:
+            token, removed = pairing.replace(str(data.get("code", ""))[:12], request.cookies.get(SWAP_COOKIE),
+                                             str(data.get("name", "")), request.remote_addr or "")
+        except PermissionError as error:
+            return jsonify(error=str(error)), 403
+        if removed:
+            unpaired(removed, "to make room for a new device")
+        response = jsonify(ok=True, removed=removed["name"] if removed else None)
+        response.set_cookie(COOKIE, token, max_age=YEAR, httponly=True, samesite="Strict")
+        return swap_done(response)
+
+    @app.post("/api/pair/replace/cancel")
+    def pair_replace_cancel():
+        body()
+        return swap_done(jsonify(ok=pairing.cancel_swap(request.cookies.get(SWAP_COOKIE))))
+
+    def unpaired(device: dict, why: str) -> None:
+        """A device was unpaired (Settings > Paired devices, or removed to make room): what it had open ends now. The
+        unpairing is saved already, so tidying up after it never fails the request (it is logged, names only)."""
+        log = logging.getLogger("bongo.pairing")
+        name = device.get("name") or "a device"
+        # each on its own, the hub first: one failing never leaves the other undone, and an unpaired device must
+        # never keep a module page open
+        try:
+            pages.HUB.shut_device(device["id"])   # (any module page it has open closes now)
+        except Exception as error:
+            log.warning("unpaired %s, but closing its module pages failed (%s)", name, type(error).__name__)
+        try:
+            live.preview.unpaired(device["id"])   # (and its Preview on the panel, if any, ends now: not 30 s from now)
+        except Exception as error:
+            log.warning("unpaired %s, but ending its Preview failed (%s)", name, type(error).__name__)
+        log.info("unpaired %s %s", name, why)
 
     @app.get("/api/pair/status")
     def pair_status():
@@ -353,7 +441,16 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
                        # the SD card's space and how this start came about (Settings > Device, Logs, Now)
                        storage=card_space(), last_start=events.summary(Path(config_path).parent),
                        # {"sleep" | "brightness": a module's name}: the one in force now was set by that module
-                       set_by=background.CONTROLS.set_by() if background.CONTROLS else {})
+                       set_by=background.CONTROLS.set_by() if background.CONTROLS else {},
+                       time=timesync.CLOCK.state())   # whether the Matrix's clock is set (Now: "Set the time from this phone")
+
+    def dimmed_unset(config) -> bool:
+        """The clock isn't set and the brightness goes by the time: the panel runs dimmed (bongo/schedule.py)."""
+        try:
+            from bongo.schedule import Schedule
+            return not timesync.confirmed() and Schedule.from_config(config).dims_unset()
+        except Exception:   # (a line on the hub: never a reason for it to fail)
+            return False
 
     def card_space() -> dict | None:
         try:
@@ -390,6 +487,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         picture = config["web"].get("hub_picture", True) is not False
         if picture and live.frame_png(public=True) is None:
             warnings.append("No picture yet")
+        if dimmed_unset(config):
+            warnings.append(notices.DASHBOARD["hub_dimmed"])
         return jsonify(id=netname.mac_suffix(), name=config.get("name") or netname.DEFAULT_NAME, version=__version__, label=version_label(update.source(config)[1]),
                        **software(config),   # which build, and whether a newer one is ready: for the hub's Update… button
                        playing=label(entry["module"], entry.get("style")) if entry.get("module") else None,
@@ -1045,9 +1144,17 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     @app.get("/api/modules")
     def module_list():
         from bongo import abilities
-        cards = {k for k, info in addons.installed().items() if abilities.has_card(info.get("abilities"))}   # (a card of its own in Settings)
+        have = addons.installed()
+        cards = {k for k, info in have.items() if abilities.has_card(info.get("abilities"))}   # (a card of its own in Settings)
+
+        def own_page(m) -> dict:
+            """Its own page on the dashboard (bongo/pages.py), for "Open <title>" on the Now page and in its screens' editor:
+            only one that may be shown (agreed to at install, and not refused), so never a link that leads to a refusal."""
+            info = have.get(m.id)
+            page = ((info or {}).get("abilities") or {}).get("page") if addons.is_imported(m) and isinstance(info, dict) else None
+            return {"page": {"title": page["title"], "path": f"/m/{m.id}"}} if page and not pages.refused(info) else {}
         return jsonify([{**describe(m), **({"imported": True} if addons.is_imported(m) else {}),
-                         **({"settings_card": True} if m.id in cards and addons.is_imported(m) else {})}
+                         **({"settings_card": True} if m.id in cards and addons.is_imported(m) else {}), **own_page(m)}
                         for m in list(modules.values())])   # (a copy: an install may change it meanwhile)
 
     # -- a module's shared secrets (Module.secrets; bongo/private.py): saved apart from the config, one value for
@@ -1655,15 +1762,18 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             if info is None or not abilities.has_card(info.get("abilities")):
                 abort(404, "that module has no settings of its own")
             try:
-                abilities.STORE.change(module_id, info["abilities"], sent, load().get("panel"))
+                changed = abilities.STORE.change(module_id, info["abilities"], sent, load().get("panel"))
             except abilities.Problem as error:
                 return jsonify(error=str(error)), 422
             addons.apply_home(module_id, info)   # the gate goes by the address as it is now (none: nothing allowed)
         hardware_changed()   # (a pin or an address given or cleared: the helper looks now, not in 5 seconds)
         preview_style.cache_clear()
-        # (never what was typed: a password may be among it)
-        logging.getLogger("bongo.addons").info("module %s: its settings were saved by %s", module_id,
-                                               (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"))
+        # (never what was typed, nor which secret: only the names of the other fields that changed)
+        from bongo.sandbox.modlog import logger
+        what = ", ".join(changed["names"])[:200] + (" and " if changed["names"] and changed["secrets"] else "") + (
+            f"{changed['secrets']} secret{'' if changed['secrets'] == 1 else 's'}" if changed["secrets"] else "")
+        logger(module_id).info("module %s: its settings were saved by %s (%s)", module_id,
+                               (pairing.check(request.cookies.get(COOKIE)) or {}).get("name"), f"changed: {what}" if what else "nothing changed")
         return jsonify(module_card(module_id))
 
     @app.delete("/api/addons/<module_id>")
@@ -1727,7 +1837,9 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
             now = revisions(current)
 
             def same(key):   # the section already holds what this page sends: saving it replaces nothing of anyone's
-                if key in ("panel", "safe_area", "web") and isinstance(data[key], dict) and isinstance(current.get(key), dict):
+                if key == "panel" and isinstance(data[key], dict) and isinstance(current.get(key), dict):
+                    return cfg.merge_panel(current[key], data[key]) == current[key]
+                if key in ("safe_area", "web") and isinstance(data[key], dict) and isinstance(current.get(key), dict):
                     return {**current[key], **data[key]} == current[key]
                 return data[key] == current.get(key)
             changed = sorted(key for key in data if key in base and base[key] != now.get(key, "-") and not same(key))
@@ -1756,6 +1868,8 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         for key in ("panel", "safe_area", "web"):  # these merge key by key, so a page can send just one
             if isinstance(data.get(key), dict):
                 merged[key] = {**current[key], **data[key]}
+        if isinstance(data.get("panel"), dict):   # (a null for a PWM setting clears it: config.merge_panel)
+            merged["panel"] = cfg.merge_panel(current["panel"], data["panel"])
         # only problems this save brings in block it: something already wrong elsewhere in the
         # saved config (fix it on its own page) mustn't stop you saving, say, the safe area
         before = set(cfg.validate(current, modules))
@@ -2028,22 +2142,22 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
         gone = next((d for d in pairing.devices() if d["id"] == device_id), None)
         if gone and gone.get("scope") == "matrix" and gone.get("peer") and playdates is not None:
             playdates.unlink(gone["peer"])   # another Matrix's: the playdate link goes with it (and it is told)
+        who = (pairing.check(request.cookies.get(COOKIE)) or {}).get("name")
         removed = pairing.remove(device_id)
         if removed:
-            live.preview.unpaired(device_id)   # (its Preview on the panel, if any, ends now: not 30 s from now)
-            pages.HUB.shut_device(device_id)   # (and any module page it has open closes now)
+            unpaired(gone or {"id": device_id}, f"by {who or 'a paired browser'}")
         return jsonify(ok=removed)
 
     @app.get("/api/logs")
     def get_logs():
         since = number(request.args.get("since", 0), 0, 1e12, "since")
-        return jsonify([r for r in logs.records if r["t"] > since])
+        return jsonify([r for r in logs.all() if r["t"] > since])
 
     @app.get("/api/logs/download")
     def download_logs():
         """Logs > Download logs: one text file, what's kept on the card and this start's log (bongo/events.py)."""
         name = load().get("name") or "Bongo Matrix"
-        text = events.download(Path(config_path).parent, list(logs.records), name=name)
+        text = events.download(Path(config_path).parent, logs.all(), name=name)
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "matrix"
         return Response(text, mimetype="text/plain", headers={
             "Content-Disposition": f'attachment; filename="{slug}-logs-{dt.date.today().isoformat()}.txt"'})
@@ -2108,6 +2222,7 @@ def create_app(*, modules, live, pairing, config_path, logs: LogBuffer | None = 
     # -- a way back from panel settings that blank the panel (Settings > Device > Advanced: panel) -------
     from bongo import panelguard
     panelguard.register(app, body, save_lock)
+    timesync.register(app, body)   # Now > "Set the time from this phone" (bongo/timesync.py)
 
     # -- restart (Settings > Device > Restart, behind a confirmation) ---------------------------
     @app.post("/api/restart")

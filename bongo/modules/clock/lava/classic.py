@@ -6,7 +6,7 @@ from bongo.fonts import align_x, middle, names
 from bongo.module import Style
 from bongo.scroll import Scrolls
 
-from ..common import date_text, hm
+from ..common import date_text, hm, thick
 from .field import field
 from .metro import date_font, fitting, top_row
 from .glide import Glides
@@ -105,7 +105,8 @@ class Classic(Glides, Scrolls, Style):
 
         text, border = rgb(s["text_colour"]), rgb(s["border_colour"])
         h = self.ctx.height  # v2 used 15 and 27 on a 32-row panel
-        label = hm(now, s["hours"])
+        known = self.ctx.time_known()                       # (not set yet: --:-- and a dashed date)
+        label = hm(now, s["hours"], known=known)
         time_font, time_y = self.time_font, s["time_y"] if s["time_y"] is not None else h // 2 - 1
         date_y = s["date_y"] if s["date_y"] is not None else h - 5
         show_date = s["show_date"]
@@ -118,17 +119,17 @@ class Classic(Glides, Scrolls, Style):
                 if time_font.width(label) <= img.width - 2 and top_row(time_font, label, time_y) >= 1:
                     break
         if s["show_time"]:
-            time_font = fitting(self.ctx.fonts, time_font, label, img.width)
+            time_font = thick(fitting(self.ctx.fonts, time_font, label, img.width), not known)
             time_font.draw(img, align_x(s["time_align"], time_font.width(label), img.width), time_y, label, text, border)
         if show_date:
-            date = date_text(now, s["date_format"])
+            date = date_text(now, s["date_format"], known=known)
             auto = s["time_y"] is None and s["date_y"] is None and s["show_time"]   # (your own positions: your call)
             # no taller than the room under the time (a clear row between that their outlines share), and
             # a date too long even in a smaller font scrolls and is read through rather than being cut off
             rows = date_y - time_y - 2 if auto else None
             font, fits = date_font(self.ctx.fonts, self.date_font, date, img.width, rows)
             if fits:
-                font.draw(img, align_x(s["date_align"], font.width(date), img.width), date_y, date, text, border)
+                thick(font, not known).draw(img, align_x(s["date_align"], font.width(date), img.width), date_y, date, text, border)
             else:
                 Scrolls.line(self, img, font, 1, date_y,  # (self.line is the wax's edge colour here)
                              img.width - 2, date, text, now, outline=border, key=("date", date))

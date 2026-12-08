@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from bongo.colours import rgb
 from bongo.module import Style
 
-from .common import scaled
+from .common import date_text, scaled, thick
 
 W, H, S = 64, 32, 4
 
@@ -47,15 +47,19 @@ class Dial(Style):
             kept = self._face = (key, face)
         img = kept[1].copy()
         d = ImageDraw.Draw(img)
+        known = self.ctx.time_known()
         sec = now.second + now.microsecond / 1e6
         mins = now.minute + sec / 60
         hrs = now.hour % 12 + mins / 60
-        _hand(d, cx, cy, hrs / 12, 30, 7, c["hand_colour"])
-        _hand(d, cx, cy, mins / 60, 46, 5, c["hand_colour"])
+        if known:   # (not set yet: no hands, "--:--" across the face instead)
+            _hand(d, cx, cy, hrs / 12, 30, 7, c["hand_colour"])
+            _hand(d, cx, cy, mins / 60, 46, 5, c["hand_colour"])
         out = Image.new("RGB", (w, h), c["background"])
         top = (h - size) // 2
         out.paste(img.resize((size, size), Image.LANCZOS), (0, top))
-        if self.settings["second_hand"]:                    # drawn sharp at panel size, so it never smears
+        if not known:
+            _unset(out, top, size, c["hand_colour"], c["background"])
+        elif self.settings["second_hand"]:                    # drawn sharp at panel size, so it never smears
             a = now.second / 60 * 2 * math.pi                # it ticks, once a second
             od = ImageDraw.Draw(out)
             mid, reach = size // 2, round(12 * size / H)
@@ -65,8 +69,8 @@ class Dial(Style):
                          fill=tuple(min(255, v + 10) for v in c["second_colour"]))   # its pivot
         # the day, date and month beside it: one font (6x10: baselines 9, 19, 29 on a full panel), the
         # 3x5 one where that is too wide, and the month given up before the lines would touch
-        texts = [(now.strftime("%a").upper(), c["accent"]), (now.strftime("%d"), c["text_colour"]),
-                 (now.strftime("%b").upper(), c["month_colour"])]
+        texts = [(date_text(now, "%a", known=known).upper(), c["accent"]), (date_text(now, "%d", known=known), c["text_colour"]),
+                 (date_text(now, "%b", known=known).upper(), c["month_colour"])]
         font = next((f for f in (self.ctx.fonts("6x10"), self.ctx.fonts("tom-thumb"))
                      if size + 1 + f.width("WED") <= w), None)
         if font is not None:
@@ -75,13 +79,42 @@ class Dial(Style):
             first = max(font.cap, (h - (len(texts) - 1) * pitch - font.cap - 1) // 2 + font.cap)
             x = size + min(6, w - size - font.width("WED"))
             for i, (text, colour) in enumerate(texts):
-                font.draw(out, x, first + i * pitch, text, colour)
+                thick(font, not known).draw(out, x, first + i * pitch, text, colour)
         return out
+
+
+def _unset(out: Image.Image, top: int, size: int, colour, background) -> None:
+    """"--:--" across the face, in the hands' colour, while the time isn't set: 2 px dashes (3 wide, 1 apart) and a
+    colon, at least one dark pixel clear of the ring and the ticks, diagonally too (on the rows nearest the middle where it fits:
+    just below the 3 and 9 o'clock ticks on a small face); just "--" where even that won't fit."""
+    def lit(x, y):
+        return max(abs(a - b) for a, b in zip(out.getpixel((x, y)), background)) > 24
+
+    d = ImageDraw.Draw(out)
+    for parts in ((0, 4, None, 10, 14), (0, 4)):                       # x of each dash (None: the colon)
+        width = max(p for p in parts if p is not None) + 3
+        for dy in (0, 1, -1, 2, -2):
+            y = top + size // 2 + dy                                    # the dashes' top row
+            if not (top <= y - 2 and y + 3 < top + size):
+                continue
+            on = lambda x: any(lit(x, yy) for yy in range(y - 1, y + 3))   # noqa: E731 (diagonals too)
+            left = next((x for x in range(size // 2, -1, -1) if on(x)), -1) + 2    # (a dark pixel, then the dashes)
+            right = next((x for x in range(size // 2, size) if on(x)), size) - 2
+            if width <= right - left + 1:
+                x0 = left + (right - left + 1 - width) // 2
+                for p in parts:
+                    if p is None:
+                        d.point((x0 + 8, y - 2), fill=colour)
+                        d.point((x0 + 8, y + 3), fill=colour)
+                    else:
+                        d.rectangle([x0 + p, y, x0 + p + 2, y + 1], fill=colour)
+                return
 
 
 class Minimal(Style):
     """Minimal: hands on a wide face; the seconds fill a ring of dots."""
     group = "Analogue"
+    needs_clock = True   # (hands and nothing else: the core's "time not set" screen while the clock isn't set)
     fps = 10
     defaults = {"background": "#000000", "hour_hand_colour": "#FFB547", "minute_hand_colour": "#F0F0F0",
                 "centre_colour": "#FF503C", "second_colour": "#FF783C", "seconds_gone_colour": "#C85F32",

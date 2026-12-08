@@ -28,6 +28,7 @@ class Binary(Style):
     """Binary: columns of dots for each digit of the hours, minutes and seconds, with the digit
     underneath so it can be learned."""
     group = "Binary"
+    needs_clock = True   # (no dashes in binary: the core's "time not set" screen while the clock isn't set)
     fps = 4
     defaults = {"hours": "24", "show_digits": True, "hours_colour": "#FF5A5A", "minutes_colour": "#5ADC78",
                 "seconds_colour": "#5AA0FF", "digit_colour": "#787882", "background": "#000000"}
